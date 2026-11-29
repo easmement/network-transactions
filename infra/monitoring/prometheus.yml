@@ -20,10 +20,12 @@ scrape_configs:
   # Examples for services on your machine (Prometheus reaches the host as host.docker.internal).
   # Uncomment once the target exposes Prometheus metrics:
   #
-  # - job_name: network-transactions
-  #   metrics_path: /actuator/prometheus   # needs Spring Boot Actuator + micrometer-registry-prometheus
-  #   static_configs:
-  #     - targets: ["host.docker.internal:8080"]
+#
+  # network-transactions backend (Spring Boot Actuator + Micrometer): the dev server on port 8080
+  - job_name: network-transactions
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
   #
   # - job_name: docker-engine             # Docker Desktop: Settings > Docker Engine > "metrics-addr": "127.0.0.1:9323"
   #   static_configs:

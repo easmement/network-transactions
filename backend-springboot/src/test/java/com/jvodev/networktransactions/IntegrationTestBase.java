@@ -18,7 +18,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:sqlite:" + IntegrationTestBase.TEST_DB,
-        "app.seed.transactions=500"
+        "app.seed.transactions=500",
+        // Spring Boot turns metric exporters off in tests; ActuatorEndpointsTest needs the Prometheus one
+        "management.prometheus.metrics.export.enabled=true"
 })
 @AutoConfigureMockMvc
 @Transactional
