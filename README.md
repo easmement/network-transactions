@@ -37,7 +37,7 @@ Open http://localhost:8080. The image is multi-stage: Node 24 builds the UI, Mav
 
 ## CI/CD with Harness
 
-A [Harness Open Source](https://developer.harness.io/docs/open-source) server runs locally in Docker (`harness/harness` image, http://localhost:3000). Its pipeline, [`.harness/pipeline.yaml`](.harness/pipeline.yaml), tests both apps, gates them on SonarQube and a NIST vulnerability scan, builds the consolidated Docker image, scans the image definition, smoke-tests the result, and publishes it to a local JFrog Container Registry.
+A [Harness Open Source](https://developer.harness.io/docs/open-source) server runs locally in Docker (`harness/harness` image, http://localhost:3000). Its pipeline, [`.harness/pipeline.yaml`](.harness/pipeline.yaml), tests both apps, gates them on SonarQube and a NIST vulnerability scan, builds the consolidated Docker image, scans the image definition, smoke-tests the result, and publishes it to a local JFrog Container Registry. A second pipeline, `promote-to-k8s`, deploys a published image to the Docker Desktop Kubernetes cluster; see [Kubernetes](#kubernetes).
 
 ```mermaid
 flowchart LR
@@ -233,6 +233,134 @@ When it finishes, run the new image:
 ```powershell
 docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data network-transactions:latest
 ```
+
+## Kubernetes
+
+### What a Kubernetes cluster is, and how Docker containers run inside it
+
+A **Docker container** is one running copy of an image: a process with its own filesystem and network, started by `docker run`. If it crashes, it stays down. If the machine goes away, so does the container.
+
+**Kubernetes** runs containers for you across a group of machines (a **cluster**), and keeps them in the state you describe. You don't start containers yourself. Instead, you give the cluster *desired state* in YAML, for example "one copy of this image, with this disk, reachable on this port". Kubernetes then works continuously to make reality match it.
+
+| Concept | What it is | In this project |
+|---|---|---|
+| **Node** | A machine (real or virtual) that runs containers. Each node runs a **kubelet** agent and a **container runtime** (containerd), which pulls images and starts containers | Docker Desktop runs a 4-node cluster whose "machines" are themselves Docker containers (*kind*): `desktop-control-plane` and `desktop-worker`, `-worker2`, `-worker3` |
+| **Control plane** | The cluster's brain: the **API server** (everything, including `kubectl`, talks to it), the **scheduler** (picks a node for each pod), controllers, and the etcd database that stores the desired state | Runs on `desktop-control-plane` at `https://desktop-control-plane:6443` (on your machine: `127.0.0.1:<port>` via the `docker-desktop` context) |
+| **Pod** | The smallest unit Kubernetes runs: one or more containers that share an IP address and volumes. Pods are disposable and are replaced, not repaired | One pod with one container (`app`) from the `network-transactions` image |
+| **Deployment** | Desired state for pods: which image, how many replicas, how to update. Its controller creates a **ReplicaSet** per version and replaces pods on rollout. It keeps the old ReplicaSets for rollback | `network-transactions`, 1 replica, `Recreate` updates (SQLite allows only one writer), image pinned by digest |
+| **Service** | A stable name and virtual IP in front of a changing set of pods, which load-balances to the ready ones | `network-transactions`: port 80 → container 8080, plus **NodePort 30080** on every node |
+| **PersistentVolumeClaim** | A request for storage that outlives pods | `network-transactions-data` (1 Gi), mounted at `/app/data` for the SQLite database |
+| **Namespace** | A folder for resources, and the boundary for permissions | `network-transactions` |
+| **Secret / ServiceAccount / RBAC** | Credentials, identities for automation, and rules for what each identity may do | `jfrog-pull` (registry login), `harness-deployer` (the pipeline's identity, limited to this namespace) |
+
+What happens when the pipeline deploys a new version:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant P as Harness promote pipeline
+    participant API as API server<br/>(control plane)
+    participant S as Scheduler
+    participant K as kubelet + containerd<br/>(worker node)
+    participant R as JFrog registry<br/>host.docker.internal:8082
+    P->>API: kubectl apply: Deployment with image@sha256:...
+    API->>API: Deployment controller creates a new ReplicaSet<br/>(Recreate: old pod stopped first)
+    API->>S: new pod needs a node
+    S->>API: bind pod to desktop-worker3
+    API->>K: run this pod
+    K->>R: pull image by digest (jfrog-pull secret, plain HTTP)
+    R-->>K: image layers
+    K->>K: start container: user 999, read-only root,<br/>volume /app/data, probes on /api/stats/summary
+    K-->>API: startup + readiness probes pass: pod Ready
+    API-->>P: rollout status: successfully rolled out
+    P->>K: smoke test via Service NodePort 30080
+```
+
+Kubernetes adds three things over a plain `docker run` of the same image. It **heals**: if the container crashes, or the liveness probe fails, it's restarted; if a node disappears, the pod is scheduled elsewhere. It **rolls out** new versions and keeps the old ones, so `kubectl rollout undo` goes back. And it **separates who may do what**: the pipeline's account can manage only this app's namespace. The container itself is the same image that `docker run` uses. Kubernetes adds the stricter runtime settings from [`k8s/app.yaml`](k8s/app.yaml): a non-root user, a read-only root filesystem with a writable `/tmp`, no Linux capabilities, memory limits, and health probes.
+
+### Promote to Kubernetes with Harness
+
+A second pipeline, `promote-to-k8s` ([`.harness/promote.yaml`](.harness/promote.yaml)), takes an image that `build-scan-package` tested and published to JFrog, and promotes it to the Docker Desktop cluster. It doesn't rebuild anything: what gets deployed is byte-for-byte the image that passed the gates.
+
+```mermaid
+flowchart LR
+    jcr[(JFrog docker-local<br/>:latest / :ci-timestamp)] --> r
+    subgraph promote[" promote-to-k8s pipeline "]
+        direction LR
+        r[1 - resolve-image<br/>tag → sha256 digest<br/>+ ci release tag]
+        c[2 - configure-nodes<br/>containerd may pull<br/>from JFrog over HTTP]
+        d[3 - deploy<br/>as harness-deployer<br/>pull secret + manifests<br/>rollout status]
+        s[4 - smoke-test<br/>UI + API via<br/>NodePort 30080]
+        m[5 - mark-promoted<br/>JFrog tag k8s-local]
+        rb[rollback<br/>only on failure:<br/>rollout undo]
+        r --> c --> d --> s --> m
+        d -. fails .-> rb
+        s -. fails .-> rb
+    end
+    d --> k8s[(Kubernetes namespace<br/>network-transactions)]
+    m --> jcr
+```
+
+- **Immutable:** the tag (`PROMOTE_TAG`, default `latest`) is resolved to its **digest**, and the Deployment uses `image@sha256:...`. A later push to `latest` can't change what's running. The rollout history shows which `ci-<timestamp>` release is deployed.
+- **Least privilege:** the pipeline deploys as the `harness-deployer` service account, created by [`k8s/bootstrap.yaml`](k8s/bootstrap.yaml). It can manage Deployments, Services, PVCs, Secrets and read pods in the `network-transactions` namespace, and nothing else. It can't touch other namespaces or anything cluster-wide. Your admin kubeconfig never leaves your machine. The token and the cluster's CA certificate are Harness secrets (`kube_token`, `kube_ca`).
+- **Registry access:** Kubernetes really pulls from JFrog, using the `jfrog-pull` image pull secret. Because JFrog serves plain HTTP, `configure-nodes` writes a containerd registry setting into each node (`/etc/containerd/certs.d/host.docker.internal:8082/hosts.toml`). This is the same fix the Docker daemon couldn't take, applied where Kubernetes pulls. It's rewritten on every run, so a Docker Desktop cluster reset doesn't break the pipeline.
+- **Networking:** steps that talk to the cluster run on the nodes' Docker network (`kind`), so they reach the API server as `desktop-control-plane:6443` with full TLS verification, and the app as `desktop-control-plane:30080`.
+- **Safe failure:** if the rollout or the smoke test fails, the `rollback` step (`when: failure()`) runs `kubectl rollout undo` to the previous revision.
+
+**One-time setup** (already done on this machine):
+
+```powershell
+kubectl --context docker-desktop apply -f k8s/bootstrap.yaml
+```
+
+Store the deploy token and the cluster CA as user environment variables (nothing is printed), then add them to Harness and register the pipeline:
+
+```powershell
+$t = kubectl --context docker-desktop -n network-transactions get secret harness-deployer-token -o jsonpath='{.data.token}'; [Environment]::SetEnvironmentVariable('KUBE_DEPLOY_TOKEN', [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t)), 'User'); [Environment]::SetEnvironmentVariable('KUBE_CA_DATA', (kubectl config view --raw --minify --context docker-desktop -o jsonpath='{.clusters[0].cluster.certificate-authority-data}'), 'User'); Remove-Variable t
+```
+
+```powershell
+node .claude/skills/harness-pipeline-setup/scripts/harness.mjs setup --space network-transactions --repo network-transactions --pipeline promote-to-k8s --config .harness/promote.yaml --secret kube_token=KUBE_DEPLOY_TOKEN --secret kube_ca=KUBE_CA_DATA
+```
+
+**Promote** (after `build-scan-package` has published a new image):
+
+```powershell
+node .claude/skills/harness-pipeline-setup/scripts/harness.mjs run --space network-transactions --repo network-transactions --pipeline promote-to-k8s
+```
+
+To promote a specific older build, which also works as a rollback, change `PROMOTE_TAG` in `.harness/promote.yaml` to that `ci-<timestamp>` tag and push.
+
+**Open the app** running in Kubernetes:
+
+```powershell
+kubectl --context docker-desktop -n network-transactions port-forward svc/network-transactions 8090:80
+```
+
+Then open http://localhost:8090. Useful commands:
+
+```powershell
+kubectl --context docker-desktop -n network-transactions get pods,svc,pvc -o wide
+```
+
+```powershell
+kubectl --context docker-desktop -n network-transactions rollout history deployment/network-transactions
+```
+
+```powershell
+kubectl --context docker-desktop -n network-transactions logs deployment/network-transactions --tail 50
+```
+
+**First promotion** (run #1, 2026-11-29) passed all steps in **26 s**:
+
+| Step | Time | Result |
+|---|---|---|
+| resolve-image | 1 s | `latest` = release `ci-20261129-171831`, `sha256:92a1fa07…` |
+| configure-nodes | 1 s | all 4 nodes configured |
+| deploy | 21 s | `jfrog-pull` secret, PVC, Deployment and Service created; pod `Running` on `desktop-worker3`; change cause "promote ci-20261129-171831 via Harness" |
+| smoke-test | < 1 s | UI, deep link and API OK through NodePort 30080 |
+| mark-promoted | 1 s | JFrog tags now `ci-20261129-161955`, `ci-20261129-171831`, `k8s-local`, `latest` |
+| rollback | skipped | nothing failed |
 
 ## Frontend tests (Vitest)
 

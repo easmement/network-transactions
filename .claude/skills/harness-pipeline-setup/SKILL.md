@@ -1,6 +1,6 @@
 ---
 name: harness-pipeline-setup
-description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image, smoke-tests it and optionally publishes it to a local JFrog Container Registry; then push the code, run the pipeline and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, publishing images to JFrog / Artifactory / JCR, or to (re)run the Harness pipeline.
+description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image, smoke-tests it, optionally publishes it to a local JFrog Container Registry, and optionally promotes it to the Docker Desktop Kubernetes cluster with a second pipeline; then push the code, run the pipelines and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, publishing images to JFrog / Artifactory / JCR, deploying or promoting to (local) Kubernetes, or to (re)run a Harness pipeline.
 ---
 
 # Harness Open Source CI/CD pipeline with SonarQube + NIST NVD scans
@@ -107,6 +107,47 @@ Reference: `infra/jfrog/docker-compose.yml` and the `publish-jcr` step in `.harn
   In Windows PowerShell, go through a file instead (`docker save -o`, then a volume mount), because PowerShell
   corrupts binary pipes between programs. `docker load` of a crane-pulled tar keeps the registry name, so
   `docker tag` it back.
+
+### Optional: promote to local Kubernetes (Docker Desktop) with a second pipeline
+
+Reference: `.harness/promote.yaml`, `k8s/bootstrap.yaml`, `k8s/app.yaml`, README "Kubernetes". Keep build and
+promotion as **separate pipelines**: promotion deploys an image that was already tested and published, and never rebuilds.
+
+1. **Inspect the cluster first:** `kubectl config get-contexts`, `kubectl get nodes -o wide`.
+   - Node names `desktop-control-plane` / `desktop-worker*` with runtime `containerd` mean the cluster is **kind-based**: nodes
+     are Docker containers on the `kind` network, each with its own containerd, so it can't see images in the host's
+     Docker. A single node `docker-desktop` means kubeadm mode (shared images). Adapt the flow to the mode.
+   - The host kubeconfig points at `https://127.0.0.1:<port>`, which a step container can't reach. Run kubectl steps
+     with `container: {image: alpine/kubectl:<server version>, network: kind}` and use
+     `https://desktop-control-plane:6443`. That name is in the API server certificate's SANs, so TLS verification
+     works. Check with `openssl x509 -ext subjectAltName` on `/etc/kubernetes/pki/apiserver.crt` inside the node.
+     Use an image with a shell: `registry.k8s.io/kubectl` has none.
+2. **Deploy identity (ask the user; creating identities needs their OK).** Recommend a namespace-scoped
+   ServiceAccount + Role + RoleBinding, plus a `kubernetes.io/service-account-token` Secret (`k8s/bootstrap.yaml`),
+   applied once with the admin context. Verify with `kubectl auth can-i ... --as=system:serviceaccount:<ns>:<sa>`:
+   yes in its namespace, no for other namespaces, nodes and clusterrolebindings. Store the token and the CA
+   (`certificate-authority-data`) as user variables **without printing them** (PowerShell: read, decode, then
+   `SetEnvironmentVariable`), then `setup --secret kube_token=KUBE_DEPLOY_TOKEN --secret kube_ca=KUBE_CA_DATA`.
+   In the step, write the kubeconfig and the dockerconfigjson pull secret with `printf` from environment variables,
+   never as command-line arguments.
+3. **Image pull from an HTTP-only registry (JFrog JCR).** Kind nodes' containerd has
+   `config_path = /etc/containerd/certs.d`. A `configure-nodes` step (`docker:cli` + socket) writes
+   `/etc/containerd/certs.d/host.docker.internal:8082/hosts.toml` (`server = "http://..."`,
+   `capabilities = ["pull","resolve"]`) into every node with `docker exec`. No restart is needed, and rerunning it
+   each time survives cluster resets. Nodes reach JFrog at `host.docker.internal:8082`. Check with
+   `curl http://host.docker.internal:8082/v2/` from a node, which should return 401.
+4. **Pipeline shape:**
+   - resolve the tag to a digest (crane), and deploy `image@sha256:...`
+   - `sed` the image and `kubernetes.io/change-cause` into the manifest
+   - `kubectl rollout status`
+   - smoke-test through the NodePort on the `kind` network
+   - tag the deployed digest in the registry (for example `k8s-local`)
+   - a `when: failure()` step that runs `kubectl rollout undo` when there's a previous revision
+5. **Manifests for a single-writer app (SQLite):** `replicas: 1`, `strategy: Recreate`, an RWO PVC (the default
+   storage class is `standard`, local-path). Set `runAsUser`/`fsGroup` to the image's user, a read-only root
+   filesystem with an `emptyDir` at `/tmp`, `drop: [ALL]`, startup, readiness and liveness probes, and
+   `imagePullSecrets`. Validate with `kubectl apply --dry-run=server` before the first run. Users open the app with
+   `kubectl port-forward svc/<name> <port>:80`.
 
 ## 4. Configure Harness and run
 
