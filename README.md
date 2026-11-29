@@ -160,3 +160,9 @@ All names use the reserved `.example` TLD, and all IPs come from private or docu
 | GET/PUT/DELETE | `/api/transactions/{id}` | |
 | GET | `/api/stats/requests-per-hour` | `?hours=48&clientId=`, with empty hours filled with 0 |
 | GET | `/api/stats/summary` | counts, failures, bytes, average latency |
+
+## SonarQube report
+
+The SonarQube dashboard for the backend, after the code quality fixes and the move to 100% test coverage:
+
+![SonarQube report for the backend: quality gate passed, 100% coverage, no issues](docs/sonarqube-report.png)
