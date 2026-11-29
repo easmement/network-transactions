@@ -26,10 +26,8 @@ spec:
             type: host
             spec:
               path: /var/lib/harness-ci-cache/npm
-          - name: sonar
-            type: host
-            spec:
-              path: /var/lib/harness-ci-cache/sonar
+          # (no cache mount for the sonar-scanner-cli steps: that image runs as a non-root user, which can't
+          #  write to a host folder Docker creates as root; its engine download is small)
           - name: dockersock
             type: host
             spec:
@@ -81,9 +79,6 @@ spec:
                   type: run
                   spec:
                     container: sonarsource/sonar-scanner-cli:latest
-                    mount:
-                      - name: sonar
-                        path: /opt/sonar-scanner/.sonar/cache
                     envs:
                       SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
                     script: |-
@@ -123,9 +118,6 @@ spec:
             type: run
             spec:
               container: sonarsource/sonar-scanner-cli:latest
-              mount:
-                - name: sonar
-                  path: /opt/sonar-scanner/.sonar/cache
               envs:
                 SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
               script: |-
