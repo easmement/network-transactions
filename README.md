@@ -21,6 +21,24 @@ cd frontend-angular; npm install; npm start
 
 Open http://localhost:4200. The Angular dev server sends `/api/*` to the backend through `proxy.conf.json`.
 
+## Test coverage (JaCoCo)
+
+The backend uses the `jacoco-maven-plugin`. Running the tests also writes an HTML coverage report:
+
+```powershell
+cd backend-springboot; mvn test
+```
+
+Then open `backend-springboot/target/site/jacoco/index.html`.
+
+To build the full Maven project site with the JaCoCo report included (under *Project Reports*):
+
+```powershell
+cd backend-springboot; mvn test site
+```
+
+Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run the tests itself; it reports on the last test run, so keep `test` in the command.
+
 ## What's inside
 
 - **Dashboard**: summary tiles, a **requests/hour** line chart (24/48/72h, filter by client, table view), and the latest transactions.
