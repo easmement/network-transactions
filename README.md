@@ -134,6 +134,26 @@ node .claude/skills/harness-pipeline-setup/scripts/harness.mjs run --space netwo
 
 Harness keeps its own copy of the repository, so the pipeline runs whatever was last **pushed to Harness**. Push to GitHub as usual, and run `push` before `run`. In Claude Code, the `/harness-pipeline-setup` project skill performs and explains all of these steps.
 
+### Latest pipeline run
+
+Run #3 (2026-11-29) passed all 9 steps in **6 min 45 s**. Runs #1 and #2 failed on the frontend SonarQube scan; the fixes are below. Run #4, with the caches warm, passed in **2 min 9 s**: the NIST scan took 8 s once the NVD database was cached, and the Docker build took 2 s because every layer was cached.
+
+| Step | Time | Result |
+|---|---|---|
+| backend-tests / frontend-tests | 17 s / 15 s | 55 JUnit and 72 Vitest tests passed (run in parallel) |
+| sonar-backend / sonar-frontend | 28 s / 33 s | both quality gates **passed**; 100% coverage imported from JaCoCo and lcov |
+| nist-nvd-scan | 3 min 32 s | **0 known vulnerabilities** in the 41 runtime Java libraries. This first run also downloaded the NVD database into the cache |
+| docker-build | 1 min 13 s | `network-transactions:latest` and `network-transactions:ci-20261129-161552` on the host |
+| sonar-image | 19 s | Dockerfile quality gate **passed**, 0 issues |
+| smoke-test | 8 s | the new container served the UI, a deep link and the API |
+
+Pipeline failures found and how they were resolved:
+
+| Run | Failed step | Cause | Fix |
+|---|---|---|---|
+| #1 | sonar-frontend | `Unable to create directory: /opt/sonar-scanner/.sonar/cache/_tmp`. The `sonar-scanner-cli` image runs as a non-root user, and Docker created the host cache folder as root | Removed the cache mount from the scanner steps (the scanner's download is small) |
+| #2 | sonar-frontend | `Fail to create working dir: /gitness/frontend-angular/.scannerwork`. For the same reason, the non-root scanner can't write to the root-owned workspace | Scanner steps use `-Dsonar.working.directory=/tmp/scannerwork`, so the scanner only reads the source code |
+
 When it finishes, run the new image:
 
 ```powershell
@@ -393,3 +413,9 @@ All names use the reserved `.example` TLD, and all IPs come from private or docu
 The SonarQube projects page for both apps, after the code quality fixes and the move to 100% test coverage. Both pass the quality gate with 100% coverage and 0.0% duplication. The backend has no issues; the frontend has the 4 open code smells listed under [Latest results: frontend](#latest-results-frontend).
 
 ![SonarQube projects page: backend and frontend both pass the quality gate with 100% coverage](docs/sonarqube-report.png)
+
+## Harness pipeline
+
+Run #3 of the `build-scan-package` pipeline in the local Harness Open Source UI. All nine steps passed in 6 min 45 s: clone, the two test steps, the three scans, the Docker build, the image scan and the smoke test. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
+
+![Harness Open Source: build-scan-package run #3, all nine steps passed in 6 minutes 45 seconds](docs/harness-build-scan-package.png)
