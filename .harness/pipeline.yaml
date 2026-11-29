@@ -99,8 +99,9 @@ spec:
                       cd backend-springboot
                       # OWASP Dependency-Check against the NIST NVD; fails at CVSS >= 9 (pom: dependency-check.failBuildOnCVSS)
                       mvn -B -ntp dependency-check:check
-                      echo "Vulnerable dependencies (NIST NVD):"
-                      grep -o '"cve":"[^"]*"\|"name":"CVE-[^"]*"' target/dependency-check-report.json | sort -u || echo "none"
+                      cves=$(grep -o '"name":"CVE-[0-9-]*"' target/dependency-check-report.json | sort -u | cut -d'"' -f4)
+                      echo "Known vulnerabilities (NIST NVD) in runtime Java libraries: $(echo "$cves" | grep -c CVE || true)"
+                      [ -n "$cves" ] && echo "$cves" || true
 
           # ---- 3. Build the consolidated runnable image on the host's Docker ----
           - name: docker-build
