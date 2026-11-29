@@ -362,6 +362,74 @@ kubectl --context docker-desktop -n network-transactions logs deployment/network
 | mark-promoted | 1 s | JFrog tags now `ci-20261129-161955`, `ci-20261129-171831`, `k8s-local`, `latest` |
 | rollback | skipped | nothing failed |
 
+## Monitoring with Prometheus and Grafana
+
+### What they do
+
+Monitoring answers questions like "is it up?", "how busy is it?", "how much memory is it using?" and "when did that change?" with numbers recorded over time. Two open-source tools split the job:
+
+| | **Prometheus** | **Grafana** |
+|---|---|---|
+| Role | Collects and stores the numbers | Shows the numbers |
+| How | Every 15 s it **scrapes** (fetches over HTTP) each target's `/metrics` page: plain text lines such as `http_requests_total{status="200"} 1027`. It stores each line as a **time series** (metric name + labels → values over time) | Connects to Prometheus as a **data source**, sends it queries, and draws the results as dashboards: graphs, gauges and tables. It can also send alerts |
+| Query language | **PromQL**, for example `up` (is each target reachable: 1 or 0) or `rate(http_server_requests_seconds_count[5m])` (requests per second over 5 minutes) | Uses PromQL from Prometheus. Dashboards are made of panels, each with a query |
+| UI | http://localhost:9090: run queries, see **Status → Target health** | http://localhost:3001: dashboards, **Explore**, alerting |
+
+The model is **pull-based**: Prometheus visits the targets, the targets don't push. To monitor something, it only has to serve a `/metrics` page, and you add it to `prometheus.yml`.
+
+```mermaid
+flowchart LR
+    subgraph compose[" infra/monitoring - Docker Compose project 'monitoring' "]
+        prom[(Prometheus<br/>localhost:9090<br/>time-series DB, 15 days)]
+        graf[Grafana<br/>localhost:3001<br/>dashboards + alerts]
+    end
+    prom -- "scrape /metrics every 15 s" --> prom
+    prom -- "scrape grafana:3000/metrics" --> graf
+    graf -- "PromQL queries<br/>(data source, auto-provisioned)" --> prom
+    you([You, in the browser]) --> graf
+    you --> prom
+    prom -. "add later: host.docker.internal:8080<br/>/actuator/prometheus" .-> app[network-transactions<br/>Spring Boot]
+```
+
+### The local stack
+
+[`infra/monitoring/`](infra/monitoring) holds two files:
+
+| File | What it sets up |
+|---|---|
+| [`docker-compose.yml`](infra/monitoring/docker-compose.yml) | `prom/prometheus` on **9090**, with a persistent `prometheus-data` volume, 15-day retention, and live config reload. `grafana/grafana` on **3001**, because 3000 is Harness, with a persistent `grafana-data` volume and sign-up disabled. Grafana's **Prometheus data source is provisioned automatically** (inline `configs` block), so dashboards can query Prometheus straight away |
+| [`prometheus.yml`](infra/monitoring/prometheus.yml) | What to scrape: Prometheus itself and Grafana (`grafana:3000`, by its Compose service name). Commented examples show the network-transactions backend and Docker Engine metrics, reached through `host.docker.internal` |
+
+Start, check and stop:
+
+```powershell
+docker compose -f infra/monitoring/docker-compose.yml up -d
+```
+
+```powershell
+docker compose -f infra/monitoring/docker-compose.yml ps
+```
+
+```powershell
+docker compose -f infra/monitoring/docker-compose.yml down
+```
+
+`down` keeps the data volumes; add `-v` to delete them too.
+
+**First steps:**
+1. Open http://localhost:9090/targets. Both targets, `prometheus` and `grafana`, should be **UP**.
+2. In Prometheus' **Query** page, run `up` (one result per target, value 1) or `prometheus_tsdb_head_series` (how many time series it stores).
+3. Open http://localhost:3001 and sign in as `admin` / `admin`. Grafana immediately asks you to choose a new password.
+4. In **Connections → Data sources** you'll find **Prometheus**, already set up. Use **Explore** to run the same queries as graphs, or **Dashboards → New → Import** to add a community dashboard by its ID (for example *1860 Node Exporter Full* once you add node metrics).
+
+**Changing what's scraped:** edit `prometheus.yml`, then reload it without a restart:
+
+```powershell
+curl.exe -X POST http://localhost:9090/-/reload
+```
+
+**Next step for this app:** the backend doesn't serve Prometheus metrics yet. Adding Spring Boot Actuator plus `micrometer-registry-prometheus` to `backend-springboot/pom.xml` and exposing `/actuator/prometheus` would give request rates, latencies, JVM memory and database pool metrics. Then uncomment the `network-transactions` job in `prometheus.yml`.
+
 ## Frontend tests (Vitest)
 
 ### How the test setup works

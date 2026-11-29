@@ -1,0 +1,30 @@
+# Prometheus configuration for the local monitoring stack (infra/monitoring/docker-compose.yml).
+# After editing, reload without a restart:  curl -X POST http://localhost:9090/-/reload
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: local
+
+scrape_configs:
+  # Prometheus' own metrics
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Grafana's built-in /metrics endpoint (reached by its service name on the Compose network)
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+
+  # Examples for services on your machine (Prometheus reaches the host as host.docker.internal).
+  # Uncomment once the target exposes Prometheus metrics:
+  #
+  # - job_name: network-transactions
+  #   metrics_path: /actuator/prometheus   # needs Spring Boot Actuator + micrometer-registry-prometheus
+  #   static_configs:
+  #     - targets: ["host.docker.internal:8080"]
+  #
+  # - job_name: docker-engine             # Docker Desktop: Settings > Docker Engine > "metrics-addr": "127.0.0.1:9323"
+  #   static_configs:
+  #     - targets: ["host.docker.internal:9323"]
