@@ -83,7 +83,9 @@ spec:
                       SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
                     script: |-
                       cd frontend-angular
-                      sonar-scanner -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.qualitygate.wait=true
+                      # the scanner image runs as non-root and can't write to the root-owned workspace
+                      sonar-scanner -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.qualitygate.wait=true \
+                        -Dsonar.working.directory=/tmp/scannerwork
                 - name: nist-nvd-scan
                   type: run
                   spec:
@@ -126,7 +128,8 @@ spec:
                   -Dsonar.projectKey=network-transactions-image \
                   -Dsonar.projectName="Network Transactions - Docker image" \
                   -Dsonar.sources=Dockerfile,.dockerignore \
-                  -Dsonar.qualitygate.wait=true
+                  -Dsonar.qualitygate.wait=true \
+                  -Dsonar.working.directory=/tmp/scannerwork
 
           # ---- 5. Smoke-test the new image: start it, check the UI and the API, remove it ----
           - name: smoke-test

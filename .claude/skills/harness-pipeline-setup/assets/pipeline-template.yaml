@@ -76,7 +76,8 @@ spec:
                 SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
               script: |-
                 sonar-scanner -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey=<image-project-key> \
-                  -Dsonar.sources=Dockerfile -Dsonar.qualitygate.wait=true
+                  -Dsonar.sources=Dockerfile -Dsonar.qualitygate.wait=true \
+                  -Dsonar.working.directory=/tmp/scannerwork
           - name: smoke-test
             type: run
             spec:

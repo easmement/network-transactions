@@ -75,8 +75,13 @@ Recommended steps (see `assets/pipeline-template.yaml`):
 5. **Smoke test:** `docker run` the new image on a spare port, wait for the health endpoint at
    `host.docker.internal:<port>`, check the UI and API, then `docker rm -f`.
 
-Mount host-path caches for `/root/.m2` (this also holds the NVD database, about 1 GB after the first update),
-npm and the Sonar scanner. Without them, every run downloads everything again.
+Mount host-path caches for `/root/.m2` (this also holds the NVD database, about 1 GB after the first update)
+and npm. Without them, every run downloads everything again. **Don't** mount a host cache into
+`sonarsource/sonar-scanner-cli` steps. That image runs as a non-root user, and Docker creates missing host
+folders as root, so the scanner fails with `Unable to create directory: /opt/sonar-scanner/.sonar/cache/_tmp`.
+The scanner's download is small, so skip the cache. Host-path caches work for images that run as root
+(`maven`, `node`). For the same reason, the scanner can't create `.scannerwork` in the root-owned workspace.
+Always pass `-Dsonar.working.directory=/tmp/scannerwork` to `sonar-scanner-cli` steps.
 
 ## 4. Configure Harness and run
 
