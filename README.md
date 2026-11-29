@@ -467,6 +467,19 @@ curl.exe -X POST http://localhost:9090/-/reload
 
 Grafana reloads the dashboard file every 30 s. You can also edit the dashboard in the UI (`allowUiUpdates`), but to keep a change, export the JSON into `grafana/dashboards/`.
 
+### The dashboard
+
+**Dashboards → Network Transactions → Network Transactions - Backend** (direct link: http://localhost:3001/d/network-transactions), with *Environment* set to **All** and the last hour shown:
+
+- **Up:** both instances, `dev` (the `mvn spring-boot:run` server) and `k8s` (the Kubernetes pod), are UP.
+- **Uptime:** the `k8s` pod had been running about 1.4 hours, since promotion run #3, and the restarted dev server about 18 minutes.
+- **Requests / s:** `k8s` shows a steady trickle even when nobody uses the app. Most of it is Kubernetes' readiness and liveness probes, which call `/api/stats/summary` every 10 s and 20 s.
+- **Request rate and latency by endpoint:** the spike around 14:30 is a burst of test traffic sent to both instances. p95 latencies stay around 5–20 ms.
+- **5xx error ratio:** 0% for both. The test traffic's 404s for an unknown client aren't counted as errors.
+- **Lower panels:** JVM heap used and committed, process CPU (below 1%), and the SQLite connection pool (1 connection, none waiting).
+
+![Grafana dashboard Network Transactions - Backend: dev and k8s both up, request rate, p95 latency, 5xx ratio, JVM heap, CPU and HikariCP pool panels](docs/grafana-dashboard.png)
+
 ## Frontend tests (Vitest)
 
 ### How the test setup works
