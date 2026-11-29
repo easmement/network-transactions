@@ -490,7 +490,11 @@ The SonarQube projects page for both apps, after the code quality fixes and the 
 
 ## Harness pipeline
 
-Run #3 of the `build-scan-package` pipeline in the local Harness Open Source UI. All nine steps passed in 6 min 45 s: clone, the two test steps, the three scans, the Docker build, the image scan and the smoke test. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
+The **Pipelines** page of the `network-transactions` repository in the local Harness Open Source UI. It lists the `build-scan-package` pipeline with its latest run at the time of the screenshot: run #4 (commit `e80e8c6`), passed in about 2 minutes with warm caches.
+
+![Harness Open Source Pipelines page: build-scan-package, last execution run 4 passed in about 2 minutes](docs/harness-build-scan-package-list.png)
+
+Run #3 of the `build-scan-package` pipeline, opened in the Harness UI. It ran before the `publish-jcr` step was added, and all nine of its steps passed in 6 min 45 s: clone, the two test steps, the three scans, the Docker build, the image scan and the smoke test. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
 
 ![Harness Open Source: build-scan-package run #3, all nine steps passed in 6 minutes 45 seconds](docs/harness-build-scan-package.png)
 
