@@ -269,6 +269,6 @@ All names use the reserved `.example` TLD, and all IPs come from private or docu
 
 ## SonarQube report
 
-The SonarQube dashboard for the backend, after the code quality fixes and the move to 100% test coverage:
+The SonarQube projects page for both apps, after the code quality fixes and the move to 100% test coverage. Both pass the quality gate with 100% coverage and 0.0% duplication. The backend has no issues; the frontend has the 4 open code smells listed under [Latest results: frontend](#latest-results-frontend).
 
-![SonarQube report for the backend: quality gate passed, 100% coverage, no issues](docs/sonarqube-report.png)
+![SonarQube projects page: backend and frontend both pass the quality gate with 100% coverage](docs/sonarqube-report.png)
