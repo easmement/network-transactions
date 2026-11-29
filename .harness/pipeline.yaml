@@ -4,6 +4,7 @@
 # Needs, in the Harness project:
 #   secrets  sonar_token  (SonarQube user token)
 #            nvd_api_key  (NIST NVD API key, https://nvd.nist.gov/developers/request-an-api-key)
+#            jfrog_user, jfrog_token  (JFrog Container Registry user and access token, for publish-jcr)
 # and on the Docker host: SonarQube on port 9000. The image is built on the host's Docker (socket mount),
 # so `network-transactions:latest` is runnable locally afterwards.
 kind: pipeline
@@ -16,6 +17,10 @@ spec:
           # Step containers reach host services (SonarQube, the smoke-test container) through Docker Desktop
           SONAR_HOST_URL: http://host.docker.internal:9000
           IMAGE: network-transactions
+          # Local JFrog Container Registry (infra/jfrog/docker-compose.yml): Docker repository "docker-local",
+          # reached from step containers through Docker Desktop's host.docker.internal
+          JCR_REGISTRY: host.docker.internal:8082
+          JCR_REPOSITORY: docker-local
         volumes:
           # Caches on the Docker host, so Maven/npm downloads and the NVD database survive between runs
           - name: m2
@@ -114,6 +119,7 @@ spec:
               script: |-
                 TAG="ci-$(date -u +%Y%m%d-%H%M%S)"
                 docker build --pull -t "$IMAGE:latest" -t "$IMAGE:$TAG" .
+                echo "$TAG" > .image-tag   # read by publish-jcr (steps share the workspace)
                 docker image ls "$IMAGE"
 
           # ---- 4. SonarQube scan of the image definition (Dockerfile + .dockerignore) ----
@@ -155,3 +161,29 @@ spec:
                 wget -qO- http://host.docker.internal:18080/transactions | grep -q '<app-root' || { docker rm -f nt-smoke; echo "Deep link not served"; exit 1; }
                 echo "UI and API OK"
                 docker rm -f nt-smoke
+
+          # ---- 6. Publish the tested image to the local JFrog Container Registry ----
+          - name: publish-jcr
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              envs:
+                JFROG_USER: ${{ secrets.get("jfrog_user") }}
+                JFROG_TOKEN: ${{ secrets.get("jfrog_token") }}
+              script: |-
+                TAG="$(cat .image-tag)"
+                TARGET="$JCR_REGISTRY/$JCR_REPOSITORY/$IMAGE"
+                # Docker Desktop's daemon insists on HTTPS for this HTTP-only registry ("tls: unrecognized name"),
+                # so `docker push` can't be used. crane pushes the saved image straight to JCR over plain HTTP.
+                docker save "$IMAGE:$TAG" | docker run --rm -i -e JFROG_USER -e JFROG_TOKEN -e TAG="$TAG" -e TARGET="$TARGET" \
+                  --entrypoint sh gcr.io/go-containerregistry/crane:debug -c '
+                    set -e
+                    cat > /tmp/image.tar
+                    echo "$JFROG_TOKEN" | crane auth login "${TARGET%%/*}" -u "$JFROG_USER" --password-stdin
+                    crane push --insecure /tmp/image.tar "$TARGET:$TAG"
+                    crane tag --insecure "$TARGET:$TAG" latest
+                    echo "Tags in JFrog:"; crane ls --insecure "$TARGET"'
+                echo "Published $TARGET:$TAG and :latest"

@@ -6,3 +6,6 @@ Thumbs.db
 
 # Claude Code personal settings (launch.json is shared)
 .claude/settings.local.json
+
+# Local infrastructure secrets (generated, never committed)
+infra/**/.env

@@ -37,7 +37,7 @@ Open http://localhost:8080. The image is multi-stage: Node 24 builds the UI, Mav
 
 ## CI/CD with Harness
 
-A [Harness Open Source](https://developer.harness.io/docs/open-source) server runs locally in Docker (`harness/harness` image, http://localhost:3000). Its pipeline, [`.harness/pipeline.yaml`](.harness/pipeline.yaml), tests both apps, gates them on SonarQube and a NIST vulnerability scan, builds the consolidated Docker image, scans the image definition, and smoke-tests the result.
+A [Harness Open Source](https://developer.harness.io/docs/open-source) server runs locally in Docker (`harness/harness` image, http://localhost:3000). Its pipeline, [`.harness/pipeline.yaml`](.harness/pipeline.yaml), tests both apps, gates them on SonarQube and a NIST vulnerability scan, builds the consolidated Docker image, scans the image definition, smoke-tests the result, and publishes it to a local JFrog Container Registry.
 
 ```mermaid
 flowchart LR
@@ -58,23 +58,26 @@ flowchart LR
         build[3 - docker-build<br/>network-transactions:latest<br/>+ ci-timestamp tag]
         si[4 - sonar-image<br/>Dockerfile IaC rules]
         smoke[5 - smoke-test<br/>run image, check UI + API]
-        tests --> scans --> build --> si --> smoke
+        publish[6 - publish-jcr<br/>push :ci-timestamp + :latest]
+        tests --> scans --> build --> si --> smoke --> publish
     end
 
     sb & sf & si -.-> sonar[(SonarQube<br/>localhost:9000)]
     nvd -.-> nist[(NIST NVD<br/>CVE database)]
     build -.-> docker[(Host Docker<br/>runnable image)]
     smoke -.-> docker
+    publish -.-> jcr[(JFrog Container Registry<br/>localhost:8082/docker-local)]
 ```
 
 **How it fits together:**
 - **One CI stage.** Harness stages don't share files, so test, scan, build and verify run as steps of one stage that share the cloned workspace. Steps inside a `parallel` block run at the same time. The pipeline stops at the first failing step.
 - **Each step runs in its own container** on your Docker (Harness has the Docker socket mounted): `maven:3.9-eclipse-temurin-25`, `node:24-alpine`, `sonarsource/sonar-scanner-cli`, and `docker:cli`.
-- **Caches** for Maven (which also holds the NVD database, about 1 GB after the first update), npm and the Sonar scanner are host-path volumes, so later runs are much faster.
+- **Caches** for Maven (which also holds the NVD database, about 1 GB after the first update) and npm are host-path volumes, so later runs are much faster.
 - **SonarQube** is reached at `http://host.docker.internal:9000`. Every scan uses `sonar.qualitygate.wait=true`, so a failed quality gate fails the pipeline.
 - **The image is built on the host's Docker** through the mounted socket, so `network-transactions:latest` (plus a `ci-<timestamp>` tag) is ready to `docker run` when the pipeline finishes.
 - **"Scanning the image":** SonarQube analyzes source code, not image layers. The `sonar-image` step scans the image *definition* (the `Dockerfile` and `.dockerignore`) with SonarQube's IaC Docker rules, as a third SonarQube project, `network-transactions-image`. The code inside the image is covered by the backend and frontend scans of the same commit. The Java libraries inside it are covered by the NIST scan.
-- **Secrets** (`sonar_token`, `nvd_api_key`) are stored in the Harness space and passed to steps with `${{ secrets.get("...") }}`. They are never in the repository.
+- **Publishing:** only an image that passed every gate and the smoke test is pushed. The `publish-jcr` step tags it as `localhost:8082/docker-local/network-transactions:<ci-tag>` and `:latest` and pushes both to JFrog Container Registry. See [Publish to JFrog Container Registry](#publish-to-jfrog-container-registry).
+- **Secrets** (`sonar_token`, `nvd_api_key`, `jfrog_user`, `jfrog_token`) are stored in the Harness space and passed to steps with `${{ secrets.get("...") }}`. They are never in the repository.
 
 ### NIST vulnerability scan of the Java libraries
 
@@ -101,6 +104,57 @@ It needs a free NVD API key. Request one at https://nvd.nist.gov/developers/requ
 ```
 
 The first run downloads the NVD database, which takes several minutes. Later runs only fetch updates.
+
+### Publish to JFrog Container Registry
+
+The tested image is stored in a local **JFrog Container Registry** (JCR, the free Docker/Helm edition of Artifactory), defined in [`infra/jfrog/docker-compose.yml`](infra/jfrog/docker-compose.yml):
+
+| | |
+|---|---|
+| UI | http://localhost:8082/ui/ |
+| Docker repository | `docker-local` (a local Docker repository in JCR) |
+| Image | `localhost:8082/docker-local/network-transactions:<tag>` |
+| Database | its own PostgreSQL 16 container (`jcr-postgres`). Current Artifactory 7.x releases no longer start on the embedded database |
+
+Docker allows plain HTTP to registries on `localhost`, so no TLS or `insecure-registries` setting is needed.
+
+One-time setup:
+
+1. **Generate the JCR database password** into a git-ignored file, then start JCR. The first start takes about 5 minutes:
+   ```powershell
+   $b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); "JCR_DB_PASSWORD=$(($b | % { $_.ToString('x2') }) -join '')" | Out-File -Encoding ascii infra/jfrog/.env
+   ```
+   ```powershell
+   docker compose -f infra/jfrog/docker-compose.yml up -d
+   ```
+2. **Sign in** at http://localhost:8082/ui/ and complete the onboarding: accept the licence agreement, change the default admin password, and create a **Docker** local repository named `docker-local`.
+3. **Create an access token** (Administration → User Management → Access Tokens → *Generate Token*) and store it, with the user name, as user environment variables:
+   ```powershell
+   [Environment]::SetEnvironmentVariable('JFROG_USER', '<user>', 'User')
+   ```
+   ```powershell
+   [Environment]::SetEnvironmentVariable('JFROG_TOKEN', '<access token>', 'User')
+   ```
+4. **Add both as Harness secrets** (`jfrog_user`, `jfrog_token`) by rerunning `setup` with two extra `--secret` options:
+   ```powershell
+   node .claude/skills/harness-pipeline-setup/scripts/harness.mjs setup --space network-transactions --repo network-transactions --pipeline build-scan-package --config .harness/pipeline.yaml --secret sonar_token=SONAR_TOKEN --secret nvd_api_key=NVD_API_KEY --secret jfrog_user=JFROG_USER --secret jfrog_token=JFROG_TOKEN
+   ```
+
+Push an image by hand:
+
+```powershell
+$env:JFROG_TOKEN = [Environment]::GetEnvironmentVariable('JFROG_TOKEN','User'); $env:JFROG_TOKEN | docker login localhost:8082 -u ([Environment]::GetEnvironmentVariable('JFROG_USER','User')) --password-stdin
+```
+
+```powershell
+docker tag network-transactions:latest localhost:8082/docker-local/network-transactions:latest; docker push localhost:8082/docker-local/network-transactions:latest
+```
+
+Pull and run it from the registry:
+
+```powershell
+docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data localhost:8082/docker-local/network-transactions:latest
+```
 
 ### Run the pipeline
 

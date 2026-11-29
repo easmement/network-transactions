@@ -1,0 +1,51 @@
+# Local JFrog Container Registry (Artifactory JCR) for the network-transactions Docker images.
+#   docker compose -f infra/jfrog/docker-compose.yml up -d
+# UI: http://localhost:8082/ui/   Docker registry: localhost:8082/<repository>/<image>:<tag>
+#
+# Artifactory 7.x no longer starts on its embedded database ("Cannot start the application with a database
+# other than PostgreSQL"), so JCR gets its own PostgreSQL. JCR_DB_PASSWORD comes from infra/jfrog/.env,
+# which is generated locally and git-ignored (see README "Publish to JFrog Container Registry").
+name: jfrog-jcr
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: jcr-postgres
+    environment:
+      POSTGRES_DB: artifactory
+      POSTGRES_USER: artifactory
+      POSTGRES_PASSWORD: ${JCR_DB_PASSWORD:?set JCR_DB_PASSWORD in infra/jfrog/.env}
+    volumes:
+      - jcr-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artifactory -d artifactory"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  artifactory:
+    image: releases-docker.jfrog.io/jfrog/artifactory-jcr:latest
+    container_name: artifactory-jcr
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      JF_SHARED_DATABASE_TYPE: postgresql
+      JF_SHARED_DATABASE_DRIVER: org.postgresql.Driver
+      JF_SHARED_DATABASE_URL: jdbc:postgresql://postgres:5432/artifactory
+      JF_SHARED_DATABASE_USERNAME: artifactory
+      JF_SHARED_DATABASE_PASSWORD: ${JCR_DB_PASSWORD:?set JCR_DB_PASSWORD in infra/jfrog/.env}
+      # JCR doesn't ship the JFrog Connect (jfcon) licensing service, but system.yaml enables it by default:
+      # every entitlement lookup then fails with UNIMPLEMENTED and the UI never gets past its loading screen.
+      JF_JFCONNECT_ENABLED: "false"
+    ports:
+      - "8081:8081"   # Artifactory service (REST API)
+      - "8082:8082"   # Router: UI, REST API and the Docker registry
+    volumes:
+      - jcr-data:/var/opt/jfrog/artifactory
+    restart: unless-stopped
+
+volumes:
+  jcr-postgres:
+  jcr-data:
