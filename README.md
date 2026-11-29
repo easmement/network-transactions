@@ -494,9 +494,9 @@ The **Pipelines** page of the `network-transactions` repository in the local Har
 
 ![Harness Open Source Pipelines page: build-scan-package, last execution run 4 passed in about 2 minutes](docs/harness-build-scan-package-list.png)
 
-Run #3 of the `build-scan-package` pipeline, opened in the Harness UI. It ran before the `publish-jcr` step was added, and all nine of its steps passed in 6 min 45 s: clone, the two test steps, the three scans, the Docker build, the image scan and the smoke test. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
+Run #5 of the `build-scan-package` pipeline (commit `9d74e23`), opened in the Harness UI. It was the first run with the JFrog publish step, and all ten steps passed in 2 min 25 s: clone, the two test steps, the three scans, the Docker build, the image scan, the smoke test and `publish-jcr`. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
 
-![Harness Open Source: build-scan-package run #3, all nine steps passed in 6 minutes 45 seconds](docs/harness-build-scan-package.png)
+![Harness Open Source: build-scan-package run #5, all ten steps passed in 2 minutes 25 seconds, including publishjcr](docs/harness-build-scan-package.png)
 
 ## JFrog Container Registry
 
