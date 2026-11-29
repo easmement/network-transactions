@@ -2,8 +2,10 @@ import {
   AfterViewInit,
   Component,
   ElementRef,
+  InjectionToken,
   OnDestroy,
   effect,
+  inject,
   input,
   viewChild,
 } from '@angular/core';
@@ -12,32 +14,131 @@ import { Chart, ChartConfiguration, Plugin } from 'chart.js/auto';
 import { HourlyCount } from '../models';
 import { formatHour } from '../format';
 
-/** Reads a CSS custom property so the chart follows the light/dark theme tokens. */
-function cssVar(name: string): string {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+/** Creates the Chart.js instance. Injectable so tests (jsdom has no canvas) can provide a fake. */
+export type ChartFactory = (canvas: HTMLCanvasElement, config: ChartConfiguration<'line'>) => Chart<'line'>;
+
+export const CHART_FACTORY = new InjectionToken<ChartFactory>('CHART_FACTORY', {
+  providedIn: 'root',
+  factory: () => (canvas, config) => new Chart(canvas, config),
+});
+
+/** Theme colors read from the CSS custom properties in styles.css. */
+export interface ChartColors {
+  series: string;
+  grid: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  surface: string;
+}
+
+export function readChartColors(root: Element = document.documentElement): ChartColors {
+  const css = getComputedStyle(root);
+  const v = (name: string) => css.getPropertyValue(name).trim();
+  return {
+    series: v('--series-1'),
+    grid: v('--grid'),
+    textPrimary: v('--text-primary'),
+    textSecondary: v('--text-secondary'),
+    textMuted: v('--text-muted'),
+    surface: v('--surface-1'),
+  };
 }
 
 /** Vertical hairline at the hovered X (Chart.js tooltip already snaps to the nearest hour). */
-const crosshair: Plugin<'line'> = {
-  id: 'crosshair',
-  afterDatasetsDraw(chart) {
-    const active = chart.tooltip?.getActiveElements();
-    if (!active?.length) return;
-    const x = active[0].element.x;
-    const { top, bottom } = chart.chartArea;
-    const ctx = chart.ctx;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(x, top);
-    ctx.lineTo(x, bottom);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = cssVar('--text-muted');
-    ctx.stroke();
-    ctx.restore();
-  },
-};
+export function crosshairPlugin(color: string): Plugin<'line'> {
+  return {
+    id: 'crosshair',
+    afterDatasetsDraw(chart) {
+      const active = chart.tooltip?.getActiveElements();
+      if (!active?.length) return;
+      const x = active[0].element.x;
+      const { top, bottom } = chart.chartArea;
+      const ctx = chart.ctx;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, bottom);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.restore();
+    },
+  };
+}
 
-/** Single-series time-series line: requests per hour. */
+/** Single-series line chart config for requests per hour. */
+export function buildChartConfig(rows: HourlyCount[], colors: ChartColors): ChartConfiguration<'line'> {
+  return {
+    type: 'line',
+    data: {
+      labels: rows.map((r) => r.hour),
+      datasets: [
+        {
+          label: 'Requests',
+          data: rows.map((r) => r.count),
+          borderColor: colors.series,
+          backgroundColor: colors.series,
+          borderWidth: 2,
+          tension: 0.25,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBorderWidth: 2,
+          pointHoverBorderColor: colors.surface,
+          fill: false,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: { duration: 250 },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false }, // single series: the card title names it
+        tooltip: {
+          backgroundColor: colors.surface,
+          borderColor: colors.grid,
+          borderWidth: 1,
+          titleColor: colors.textSecondary,
+          bodyColor: colors.textPrimary,
+          bodyFont: { weight: 'bold' },
+          displayColors: false,
+          padding: 10,
+          callbacks: {
+            title: (items) => formatHour(String(items[0].label)),
+            label: (item) => `${item.formattedValue} requests`,
+          },
+        },
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          border: { color: colors.grid },
+          ticks: {
+            color: colors.textSecondary,
+            maxRotation: 0,
+            autoSkip: true,
+            maxTicksLimit: 8,
+            callback: function (value) {
+              return formatHour(String(this.getLabelForValue(Number(value))));
+            },
+          },
+        },
+        y: {
+          beginAtZero: true,
+          grid: { color: colors.grid },
+          border: { display: false },
+          ticks: { color: colors.textSecondary, precision: 0 },
+          title: { display: true, text: 'Requests / hour', color: colors.textSecondary },
+        },
+      },
+    },
+    plugins: [crosshairPlugin(colors.textMuted)],
+  };
+}
+
+/** Single-series time-series line: requests per hour. Rebuilt when the OS light/dark theme changes. */
 @Component({
   selector: 'app-requests-chart',
   template: `<div class="chart-box"><canvas #canvas aria-label="Requests per hour line chart" role="img"></canvas></div>`,
@@ -46,6 +147,7 @@ const crosshair: Plugin<'line'> = {
 export class RequestsChart implements AfterViewInit, OnDestroy {
   readonly data = input.required<HourlyCount[]>();
   private readonly canvas = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
+  private readonly createChart = inject(CHART_FACTORY);
   private chart?: Chart<'line'>;
   private readonly media = window.matchMedia('(prefers-color-scheme: dark)');
   private readonly onTheme = () => this.rebuild();
@@ -72,79 +174,6 @@ export class RequestsChart implements AfterViewInit, OnDestroy {
 
   private rebuild(): void {
     this.chart?.destroy();
-    const rows = this.data();
-    const series = cssVar('--series-1');
-    const grid = cssVar('--grid');
-    const muted = cssVar('--text-secondary');
-    const surface = cssVar('--surface-1');
-
-    const config: ChartConfiguration<'line'> = {
-      type: 'line',
-      data: {
-        labels: rows.map((r) => r.hour),
-        datasets: [
-          {
-            label: 'Requests',
-            data: rows.map((r) => r.count),
-            borderColor: series,
-            backgroundColor: series,
-            borderWidth: 2,
-            tension: 0.25,
-            pointRadius: 0,
-            pointHoverRadius: 5,
-            pointHoverBorderWidth: 2,
-            pointHoverBorderColor: surface,
-            fill: false,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: { duration: 250 },
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { display: false }, // single series: the card title names it
-          tooltip: {
-            backgroundColor: surface,
-            borderColor: grid,
-            borderWidth: 1,
-            titleColor: muted,
-            bodyColor: cssVar('--text-primary'),
-            bodyFont: { weight: 'bold' },
-            displayColors: false,
-            padding: 10,
-            callbacks: {
-              title: (items) => formatHour(String(items[0].label)),
-              label: (item) => `${item.formattedValue} requests`,
-            },
-          },
-        },
-        scales: {
-          x: {
-            grid: { display: false },
-            border: { color: grid },
-            ticks: {
-              color: muted,
-              maxRotation: 0,
-              autoSkip: true,
-              maxTicksLimit: 8,
-              callback: function (value) {
-                return formatHour(String(this.getLabelForValue(Number(value))));
-              },
-            },
-          },
-          y: {
-            beginAtZero: true,
-            grid: { color: grid },
-            border: { display: false },
-            ticks: { color: muted, precision: 0 },
-            title: { display: true, text: 'Requests / hour', color: muted },
-          },
-        },
-      },
-      plugins: [crosshair],
-    };
-    this.chart = new Chart(this.canvas().nativeElement, config);
+    this.chart = this.createChart(this.canvas().nativeElement, buildChartConfig(this.data(), readChartColors()));
   }
 }

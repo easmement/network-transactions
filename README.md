@@ -21,7 +21,69 @@ cd frontend-angular; npm install; npm start
 
 Open http://localhost:4200. The Angular dev server sends `/api/*` to the backend through `proxy.conf.json`.
 
-## Test coverage (JaCoCo)
+## Frontend tests (Vitest)
+
+### How the test setup works
+
+The frontend uses the test runner that comes with Angular 22: the **`@angular/build:unit-test`** builder (`ng test`) running **[Vitest](https://vitest.dev/) 5** in a **jsdom** browser environment. There is no Karma, Jasmine or separate `vitest.config.ts`. The Angular CLI compiles the specs with the same esbuild pipeline as the app and hands them to Vitest.
+
+| Piece | Where | What it does |
+|---|---|---|
+| Test runner | `angular.json` → `test` target, `"builder": "@angular/build:unit-test"` | Finds every `src/**/*.spec.ts`, builds them and runs them with Vitest in jsdom |
+| Vitest globals | `tsconfig.spec.json` → `"types": ["vitest/globals"]` | Makes `describe`, `it`, `expect` and `vi` available without imports |
+| Coverage | `angular.json` → `test.options`, plus the `@vitest/coverage-v8` dev dependency (same version as `vitest`) | V8 coverage over **every** `src/app/**/*.ts` file (`coverageInclude`), so untested files count as 0% instead of disappearing. Specs are excluded. Reporters: `lcov` (for SonarQube and the HTML report) and `text-summary` |
+| Shared test helpers | `src/testing/test-helpers.ts` | Fake `matchMedia`, a fake Chart.js factory, and sample clients, transactions and hourly series. Excluded from the app build (`tsconfig.app.json`) and treated as test code by SonarQube (`sonar-project.properties`) |
+| Change detection | — | The app is zoneless, so specs wait for rendering with `await fixture.whenStable()` |
+
+Run the tests:
+
+```powershell
+cd frontend-angular; npm test
+```
+
+`npm test` (`ng test`) runs in watch mode and reruns on every save.
+
+```powershell
+cd frontend-angular; npm run test:coverage
+```
+
+This is a single run with coverage. It prints a summary and writes `coverage/network-dashboard/index.html` and `lcov.info`.
+
+Patterns the specs use:
+- **HTTP:** `provideHttpClient()` + `provideHttpClientTesting()`. Specs answer each request with `HttpTestingController.expectOne(...).flush(...)`, including error responses (`{ status: 404 }`, and `{ status: 0 }` for "backend unreachable"). `afterEach(() => http.verify())` fails a test that leaves a request unanswered.
+- **Chart.js:** jsdom has no `<canvas>` drawing context, so `RequestsChart` gets its chart from an injectable `CHART_FACTORY`. Specs provide a fake that records the config and `update` / `destroy` calls. The chart config, tooltip and tick formatters, and the crosshair plugin are plain exported functions, tested directly.
+- **Browser APIs jsdom lacks:** `window.matchMedia` is replaced by a controllable fake, which lets a spec trigger a light/dark switch. `window.confirm` is replaced with `vi.spyOn(window, 'confirm')`.
+- **Real DOM events:** buttons, selects, the search box and form submits are driven with `click()` / `dispatchEvent(...)`, so the template's event bindings are covered too, not just the component methods.
+
+### Frontend test suite
+
+72 tests in 8 spec files give **100% line and branch coverage** of `src/app`. SonarQube agrees (100% lines and branches). `src/main.ts` only bootstraps the app, so it is excluded from coverage with `sonar.coverage.exclusions`.
+
+| Spec | What it covers |
+|---|---|
+| `api.service.spec.ts` | every REST call: URL, method, body and query parameters (including which filters are left out); every branch of `errorMessage` |
+| `format.spec.ts` | byte units up to TB, hour labels, `datetime-local` conversions, the current time (with fake timers) |
+| `app.spec.ts`, `app.config.spec.ts` | navigation links, routes and redirect, providers, protocol and status lists |
+| `dashboard/requests-chart.spec.ts` | theme colors from CSS variables, crosshair drawing, chart config and formatters, the real `CHART_FACTORY` (creates a Chart.js instance), the component's create / update / theme-rebuild / destroy cycle |
+| `dashboard/dashboard-page.spec.ts` | summary tiles, failure rate (including 0 transactions), total and peak (including ties), the 24/48/72h buttons, the client filter select, chart/table toggle, load errors |
+| `transactions/transactions-page.spec.ts` | rows, empty state, pager text; every filter control; page size and «/‹/›/» paging; sort toggling and indicators; create / edit / save errors / Cancel / backdrop close; delete with confirm yes / no / error |
+| `clients/clients-page.spec.ts` | list, filter over every field (case- and whitespace-insensitive), hostname validation message, create / edit / conflict error / Cancel / backdrop close, delete with confirm yes / no / error |
+
+### Frontend test failures found and how they were resolved
+
+Getting from 2 tests to 72 went through these failures:
+
+| # | Symptom | Root cause | Resolution |
+|---|---|---|---|
+| 1 | Coverage reported **100%** with only 2 tests | By default V8 coverage only counts files a test imports, so untested pages, services and the chart didn't appear at all | `coverageInclude: ["src/app/**/*.ts"]` in `angular.json`. The honest starting figure was 7.7% of lines locally and 10.9% in SonarQube |
+| 2 | `RequestsChart` couldn't be tested: jsdom has no canvas drawing context and no `window.matchMedia` | The component called `new Chart(...)` directly and read the theme inline | **Code change:** chart creation moved behind an injectable `CHART_FACTORY`, and the config, colors and crosshair became exported pure functions (`buildChartConfig`, `readChartColors`, `crosshairPlugin`). Specs inject a fake factory and stub `matchMedia` |
+| 3 | `ng build` would have failed type-checking once shared helpers sat in `src/app` (they use the test-only `vi` global) | `tsconfig.app.json` compiles every `.ts` under `src` except `*.spec.ts` | Moved the helpers to `src/testing/`, excluded that folder in `tsconfig.app.json`, included it in `tsconfig.spec.json`, and marked it as test code in `sonar-project.properties` |
+| 4 | `TypeError: Cannot read properties of null (reading 'content')`, followed by `Cannot configure the test module when the test module has already been instantiated` in the next test | A dashboard spec flushed `null` as the transactions page, which crashed the component's subscriber. The uncaught error then left TestBed in a broken state for the following test | Flush a real (empty) page object |
+| 5 | `Expected no open requests, found 2: GET /api/clients, GET /api/transactions` | When the summary request fails, the dashboard's `forkJoin` errors out, but the testing backend still lists the other two requests as open | The spec takes them off the open list with `http.match(...)` without answering them |
+| 6 | "Client list failed" error expected but `error()` was `null` | **App quirk, not fixed:** on the transactions page, a successful page load clears `error`, which also hides an earlier "couldn't load clients" message | The spec answers in the order that shows the message and documents the quirk. Fixing it would mean separate error messages for the client list and the page |
+| 7 | Lines were 100% but branches only 94% | Template event bindings (`[(ngModel)]` on the filter selects, search box and page-size select; « / » buttons; form `ngSubmit`; the dashboard client select) were only exercised by calling component methods directly | Added specs that change those controls through real DOM `change`, `input`, `keyup.enter`, `search`, `click` and `submit` events |
+
+## Backend tests and coverage (JaCoCo)
 
 The backend uses the `jacoco-maven-plugin`. Running the tests also writes an HTML coverage report:
 
@@ -39,7 +101,7 @@ cd backend-springboot; mvn test site
 
 Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run the tests itself; it reports on the last test run, so keep `test` in the command.
 
-### Test suite
+### Backend test suite
 
 52 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,900 instructions, 0 of 56 branches and 0 of 259 lines missed.
 
@@ -55,7 +117,7 @@ Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run th
 
 The integration tests share one cached Spring context with a freshly seeded `target/test-network-transactions.db`. Each test runs in a transaction that is rolled back afterwards, so tests don't affect each other.
 
-### JUnit test failures found and how they were resolved
+### Backend (JUnit) test failures found and how they were resolved
 
 The first run of the new tests had **7 failures out of 52**. Two of them exposed real bugs in the application. Later steps also turned up a hidden 30-second stall and three new SonarQube issues in the test code:
 
@@ -134,9 +196,9 @@ No open issues.
 | Security | 0 vulnerabilities | A |
 | Security review | 0 hotspots | A |
 | Maintainability | 4 code smells, 40 min debt | A |
-| Coverage | 10.9% (lines 7.5%, branches 21.1%) | |
+| Coverage | 100.0% (lines 100.0%, branches 100.0%) | |
 | Duplications | 0.0% | |
-| Size | 1,063 lines of code, cognitive complexity 26 | |
+| Size | 1,087 lines of code, cognitive complexity 26 | |
 
 Top open issues (4 total):
 
@@ -148,12 +210,10 @@ Top open issues (4 total):
 | LOW | MAINTAINABILITY | `src/app/dashboard/dashboard-page.ts:126` | Prefer using an optional chain expression instead, as it's more concise and easier to read. |
 <!-- sonar-frontend:end -->
 
-The first frontend scan (2026-11-29) is a baseline; nothing has been fixed yet. It passed the quality gate with no bugs or vulnerabilities and 4 minor code smells. Coverage is low because the frontend has only 2 unit tests so far. Next steps:
-- **Tests:** add component and service tests (for example, `ApiService` with `HttpTestingController`, and the dashboard, transactions and clients pages) to raise coverage.
-- **Code smells:**
-  - `withFetch()` in `app.config.ts` is deprecated in Angular 22, where fetch is the default, so the call can be removed.
-  - Simplify one nested ternary in `transactions-page.ts`.
-  - Use an optional chain in `dashboard-page.ts`.
+Frontend coverage went from **10.9%** on the first scan (2 tests) to **100%** of lines and branches (72 tests); see [Frontend tests (Vitest)](#frontend-tests-vitest). The 4 code smells from the first scan remain open:
+- `withFetch()` in `app.config.ts` is deprecated in Angular 22, where fetch is the default, so the call can be removed.
+- Simplify one nested ternary in `transactions-page.ts`.
+- Use an optional chain in `dashboard-page.ts`.
 
 ### Code quality issue resolution
 

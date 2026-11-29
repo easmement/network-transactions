@@ -2,7 +2,6 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { App } from './app';
-import { formatBytes } from './format';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -21,13 +20,5 @@ describe('App', () => {
       'Transactions',
       'DNS Clients',
     ]);
-  });
-});
-
-describe('formatBytes', () => {
-  it('scales units', () => {
-    expect(formatBytes(0)).toBe('0 B');
-    expect(formatBytes(512)).toBe('512 B');
-    expect(formatBytes(1536)).toBe('1.5 KB');
   });
 });
