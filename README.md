@@ -618,9 +618,9 @@ The SonarQube projects page for both apps, after the code quality fixes and the 
 
 ## Harness pipeline
 
-The **Pipelines** page of the `network-transactions` repository in the local Harness Open Source UI. It lists the `build-scan-package` pipeline with its latest run at the time of the screenshot: run #4 (commit `e80e8c6`), passed in about 2 minutes with warm caches.
+The **Pipelines** page of the `network-transactions` repository in the local Harness Open Source UI, listing both pipelines with their latest run at the time of the screenshot: `build-scan-package` run #5 (commit `9d74e23`, about 2 minutes, the first run with JFrog publishing) and `promote-to-k8s` run #1 (commit `8153d20`, 25 s, the first promotion to Kubernetes).
 
-![Harness Open Source Pipelines page: build-scan-package, last execution run 4 passed in about 2 minutes](docs/harness-build-scan-package-list.png)
+![Harness Open Source Pipelines page: build-scan-package run 5 and promote-to-k8s run 1, both passed](docs/harness-build-scan-package-list.png)
 
 Run #5 of the `build-scan-package` pipeline (commit `9d74e23`), opened in the Harness UI. It was the first run with the JFrog publish step, and all ten steps passed in 2 min 25 s: clone, the two test steps, the three scans, the Docker build, the image scan, the smoke test and `publish-jcr`. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
 
@@ -631,3 +631,9 @@ Run #5 of the `build-scan-package` pipeline (commit `9d74e23`), opened in the Ha
 The `network-transactions` Docker package in the local JFrog Container Registry (**Artifactory → Packages**). This screenshot was taken after the first push, which created the `ci-20261129-161955` and `latest` tags (2 versions). Each pipeline run adds its own `ci-<timestamp>` tag and moves `latest`. See [Publish to JFrog Container Registry](#publish-to-jfrog-container-registry) for setup, pushing and pulling.
 
 ![JFrog Container Registry: network-transactions Docker package in docker-local with 2 versions, latest ci-20261129-161955](docs/jfrog-container-registry.png)
+
+## Harness promote-to-k8s pipeline
+
+Run #2 of the `promote-to-k8s` pipeline (commit `89e82c3`) in the Harness UI. All six steps passed in 6 s: clone, resolve-image, configure-nodes, deploy, smoke-test and mark-promoted. The `rollback` step only runs when an earlier step fails, so it was skipped. This run was quick because the same image digest was already deployed: the Deployment didn't change, so Kubernetes had nothing to roll out. See [Promote to Kubernetes with Harness](#promote-to-kubernetes-with-harness) for how it works.
+
+![Harness Open Source: promote-to-k8s run 2, all steps passed in 6 seconds, rollback skipped](docs/harness-promote-to-k8s-pipeline.png)
