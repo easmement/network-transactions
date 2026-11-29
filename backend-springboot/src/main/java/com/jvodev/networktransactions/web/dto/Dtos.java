@@ -24,9 +24,12 @@ public final class Dtos {
     private Dtos() {
     }
 
-    /** RFC 1123-ish hostname: dot-separated labels of letters, digits and hyphens. */
+    /**
+     * RFC 1123-ish hostname: dot-separated labels of letters, digits and hyphens. Possessive quantifiers
+     * ({@code ?+}, {@code *+}) stop backtracking, so long inputs can't blow the regex engine's stack.
+     */
     static final String HOSTNAME_REGEX =
-            "^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$";
+            "^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?+(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?+)*+$";
 
     // ---------- DNS clients ----------
 

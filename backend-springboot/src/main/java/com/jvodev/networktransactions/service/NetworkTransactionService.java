@@ -1,5 +1,6 @@
 package com.jvodev.networktransactions.service;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -34,12 +35,14 @@ public class NetworkTransactionService {
     private final NetworkTransactionRepository transactions;
     private final DnsClientRepository clients;
     private final DnsClientService clientService;
+    private final Clock clock;
 
     public NetworkTransactionService(NetworkTransactionRepository transactions, DnsClientRepository clients,
-                                     DnsClientService clientService) {
+                                     DnsClientService clientService, Clock clock) {
         this.transactions = transactions;
         this.clients = clients;
         this.clientService = clientService;
+        this.clock = clock;
     }
 
     public PageResponse<TransactionDto> search(Long clientId, TransactionStatus status, Protocol protocol,
@@ -88,7 +91,7 @@ public class NetworkTransactionService {
      * Request counts per hour for the last {@code hours} hours (oldest first), with empty hours filled with 0.
      */
     public List<HourlyCount> requestsPerHour(int hours, Long clientId) {
-        LocalDateTime currentHour = LocalDateTime.now().truncatedTo(ChronoUnit.HOURS);
+        LocalDateTime currentHour = LocalDateTime.now(clock).truncatedTo(ChronoUnit.HOURS);
         LocalDateTime from = currentHour.minusHours(hours - 1L);
 
         Map<LocalDateTime, Long> counts = transactions.findTimestampsSince(from, clientId).stream()
@@ -114,7 +117,7 @@ public class NetworkTransactionService {
 
     private void apply(NetworkTransaction t, TransactionRequest req) {
         t.setClient(clientService.require(req.clientId()));
-        t.setTimestamp(req.timestamp() != null ? req.timestamp() : LocalDateTime.now());
+        t.setTimestamp(req.timestamp() != null ? req.timestamp() : LocalDateTime.now(clock));
         t.setProtocol(req.protocol());
         t.setDestinationHost(req.destinationHost().toLowerCase());
         t.setDestinationIp(req.destinationIp());

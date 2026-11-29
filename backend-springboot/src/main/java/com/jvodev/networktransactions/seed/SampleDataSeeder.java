@@ -1,5 +1,6 @@
 package com.jvodev.networktransactions.seed;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -34,6 +35,13 @@ public class SampleDataSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(SampleDataSeeder.class);
 
+    private static final String ENGINEERING = "Engineering";
+    private static final String PLATFORM = "Platform";
+    private static final String SUPPORT = "Support";
+    private static final String HQ_FLOOR_2 = "HQ Floor 2";
+    private static final String REMOTE_VPN = "Remote VPN";
+    private static final String DATA_CENTER_1 = "Data Center 1";
+
     private record ClientSpec(String hostname, String ip, String department, String location) {
     }
 
@@ -41,26 +49,26 @@ public class SampleDataSeeder implements ApplicationRunner {
     }
 
     private static final List<ClientSpec> CLIENTS = List.of(
-            new ClientSpec("ws-atlas-014.hq.orbitalforge.example", "10.20.1.14", "Engineering", "HQ Floor 3"),
-            new ClientSpec("ws-atlas-022.hq.orbitalforge.example", "10.20.1.22", "Engineering", "HQ Floor 3"),
-            new ClientSpec("ws-borealis-031.hq.orbitalforge.example", "10.20.2.31", "Finance", "HQ Floor 2"),
-            new ClientSpec("ws-borealis-047.hq.orbitalforge.example", "10.20.2.47", "Finance", "HQ Floor 2"),
-            new ClientSpec("lt-cobalt-105.remote.orbitalforge.example", "10.88.4.105", "Sales", "Remote VPN"),
-            new ClientSpec("lt-cobalt-118.remote.orbitalforge.example", "10.88.4.118", "Sales", "Remote VPN"),
-            new ClientSpec("lt-dune-203.remote.orbitalforge.example", "10.88.5.203", "Marketing", "Remote VPN"),
-            new ClientSpec("srv-ember-app01.dc1.orbitalforge.example", "10.10.0.11", "Platform", "Data Center 1"),
-            new ClientSpec("srv-ember-app02.dc1.orbitalforge.example", "10.10.0.12", "Platform", "Data Center 1"),
-            new ClientSpec("srv-fjord-db01.dc1.orbitalforge.example", "10.10.0.21", "Platform", "Data Center 1"),
+            new ClientSpec("ws-atlas-014.hq.orbitalforge.example", "10.20.1.14", ENGINEERING, "HQ Floor 3"),
+            new ClientSpec("ws-atlas-022.hq.orbitalforge.example", "10.20.1.22", ENGINEERING, "HQ Floor 3"),
+            new ClientSpec("ws-borealis-031.hq.orbitalforge.example", "10.20.2.31", "Finance", HQ_FLOOR_2),
+            new ClientSpec("ws-borealis-047.hq.orbitalforge.example", "10.20.2.47", "Finance", HQ_FLOOR_2),
+            new ClientSpec("lt-cobalt-105.remote.orbitalforge.example", "10.88.4.105", "Sales", REMOTE_VPN),
+            new ClientSpec("lt-cobalt-118.remote.orbitalforge.example", "10.88.4.118", "Sales", REMOTE_VPN),
+            new ClientSpec("lt-dune-203.remote.orbitalforge.example", "10.88.5.203", "Marketing", REMOTE_VPN),
+            new ClientSpec("srv-ember-app01.dc1.orbitalforge.example", "10.10.0.11", PLATFORM, DATA_CENTER_1),
+            new ClientSpec("srv-ember-app02.dc1.orbitalforge.example", "10.10.0.12", PLATFORM, DATA_CENTER_1),
+            new ClientSpec("srv-fjord-db01.dc1.orbitalforge.example", "10.10.0.21", PLATFORM, DATA_CENTER_1),
             new ClientSpec("srv-glacier-etl01.dc2.orbitalforge.example", "10.11.0.31", "Data", "Data Center 2"),
             new ClientSpec("srv-harbor-mail01.dc2.orbitalforge.example", "10.11.0.25", "IT Ops", "Data Center 2"),
             new ClientSpec("kiosk-iris-01.lobby.orbitalforge.example", "10.30.9.1", "Facilities", "HQ Lobby"),
             new ClientSpec("cam-jade-07.security.orbitalforge.example", "10.40.7.7", "Security", "HQ Perimeter"),
             new ClientSpec("prn-kestrel-02.hq.orbitalforge.example", "10.20.3.2", "IT Ops", "HQ Floor 1"),
-            new ClientSpec("ws-lumen-009.branch-east.orbitalforge.example", "10.50.1.9", "Support", "Branch East"),
-            new ClientSpec("ws-lumen-016.branch-east.orbitalforge.example", "10.50.1.16", "Support", "Branch East"),
-            new ClientSpec("ws-mistral-004.branch-west.orbitalforge.example", "10.60.1.4", "Support", "Branch West"),
-            new ClientSpec("iot-nimbus-therm12.hq.orbitalforge.example", "10.70.0.12", "Facilities", "HQ Floor 2"),
-            new ClientSpec("ci-onyx-runner03.dc1.orbitalforge.example", "10.10.2.3", "Engineering", "Data Center 1"));
+            new ClientSpec("ws-lumen-009.branch-east.orbitalforge.example", "10.50.1.9", SUPPORT, "Branch East"),
+            new ClientSpec("ws-lumen-016.branch-east.orbitalforge.example", "10.50.1.16", SUPPORT, "Branch East"),
+            new ClientSpec("ws-mistral-004.branch-west.orbitalforge.example", "10.60.1.4", SUPPORT, "Branch West"),
+            new ClientSpec("iot-nimbus-therm12.hq.orbitalforge.example", "10.70.0.12", "Facilities", HQ_FLOOR_2),
+            new ClientSpec("ci-onyx-runner03.dc1.orbitalforge.example", "10.10.2.3", ENGINEERING, DATA_CENTER_1));
 
     private static final List<Destination> DESTINATIONS = List.of(
             new Destination("api.cloudnimbus.example", "203.0.113.10", Protocol.HTTPS, 443, 80),
@@ -80,15 +88,18 @@ public class SampleDataSeeder implements ApplicationRunner {
     private final NetworkTransactionRepository txRepo;
     private final int hours;
     private final int transactionCount;
+    private final Clock clock;
     private final Random random = new Random(42); // deterministic sample data
 
     public SampleDataSeeder(DnsClientRepository clientRepo, NetworkTransactionRepository txRepo,
                             @Value("${app.seed.hours:72}") int hours,
-                            @Value("${app.seed.transactions:6000}") int transactionCount) {
+                            @Value("${app.seed.transactions:6000}") int transactionCount,
+                            Clock clock) {
         this.clientRepo = clientRepo;
         this.txRepo = txRepo;
         this.hours = hours;
         this.transactionCount = transactionCount;
+        this.clock = clock;
     }
 
     @Override
@@ -99,7 +110,7 @@ public class SampleDataSeeder implements ApplicationRunner {
             return;
         }
 
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now(clock);
         List<DnsClient> clients = new ArrayList<>();
         for (ClientSpec spec : CLIENTS) {
             DnsClient c = new DnsClient();
@@ -108,17 +119,17 @@ public class SampleDataSeeder implements ApplicationRunner {
             c.setDepartment(spec.department());
             c.setLocation(spec.location());
             c.setActive(!spec.hostname().startsWith("kiosk"));
-            c.setCreatedAt(now.minusDays(30 + random.nextInt(300)));
+            c.setCreatedAt(now.minusDays(30L + random.nextInt(300)));
             clients.add(c);
         }
         clientRepo.saveAll(clients);
 
         List<NetworkTransaction> txs = new ArrayList<>(transactionCount + 400);
         LocalDateTime start = now.minusHours(hours);
-        long spanSeconds = ChronoUnit.SECONDS.between(start, now);
+        long spanSeconds = hours * 3600L;
 
         while (txs.size() < transactionCount) {
-            LocalDateTime ts = start.plusSeconds((long) (random.nextDouble() * spanSeconds));
+            LocalDateTime ts = start.plusSeconds(random.nextLong(spanSeconds));
             // rejection sampling against a diurnal traffic curve
             if (random.nextDouble() > trafficWeight(ts)) {
                 continue;
@@ -180,20 +191,21 @@ public class SampleDataSeeder implements ApplicationRunner {
         long received;
         switch (dest.protocol()) {
             case DNS, NTP -> {
-                sent = 40 + random.nextInt(60);
-                received = ok ? 60 + random.nextInt(450) : 0;
+                sent = 40L + random.nextInt(60);
+                received = ok ? 60L + random.nextInt(450) : 0L;
             }
             case SMTP -> {
-                sent = 2_000 + random.nextInt(250_000);
-                received = 300 + random.nextInt(700);
+                sent = 2_000L + random.nextInt(250_000);
+                received = 300L + random.nextInt(700);
             }
             case SSH -> {
-                sent = 1_000 + random.nextInt(40_000);
-                received = 5_000 + random.nextInt(2_000_000);
+                sent = 1_000L + random.nextInt(40_000);
+                received = 5_000L + random.nextInt(2_000_000);
             }
             default -> {
-                sent = 300 + random.nextInt(4_000);
-                received = ok ? 1_000 + random.nextInt(dest.host().startsWith("files") ? 50_000_000 : 800_000) : 0;
+                sent = 300L + random.nextInt(4_000);
+                int maxDownload = dest.host().startsWith("files") ? 50_000_000 : 800_000;
+                received = ok ? 1_000L + random.nextInt(maxDownload) : 0L;
             }
         }
         t.setBytesSent(sent);

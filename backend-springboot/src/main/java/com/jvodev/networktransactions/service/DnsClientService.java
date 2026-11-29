@@ -1,5 +1,7 @@
 package com.jvodev.networktransactions.service;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import org.springframework.http.HttpStatus;
@@ -19,10 +21,12 @@ public class DnsClientService {
 
     private final DnsClientRepository clients;
     private final NetworkTransactionRepository transactions;
+    private final Clock clock;
 
-    public DnsClientService(DnsClientRepository clients, NetworkTransactionRepository transactions) {
+    public DnsClientService(DnsClientRepository clients, NetworkTransactionRepository transactions, Clock clock) {
         this.clients = clients;
         this.transactions = transactions;
+        this.clock = clock;
     }
 
     public List<DnsClientDto> findAll() {
@@ -39,6 +43,7 @@ public class DnsClientService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Hostname already exists: " + req.hostname());
         }
         DnsClient c = new DnsClient();
+        c.setCreatedAt(LocalDateTime.now(clock));
         apply(c, req);
         return DnsClientDto.from(clients.save(c));
     }

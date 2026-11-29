@@ -21,6 +21,18 @@
         <java.version>21</java.version>
         <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
         <jacoco.version>0.8.16</jacoco.version>
+        <sonar-maven-plugin.version>5.9.0.7382</sonar-maven-plugin.version>
+
+        <!-- SonarQube analysis: `mvn verify sonar:sonar -Dsonar.token=...` (see README) -->
+        <sonar.host.url>http://localhost:9000</sonar.host.url>
+        <sonar.projectKey>network-transactions-backend</sonar.projectKey>
+        <sonar.projectName>Network Transactions - Backend (Spring Boot)</sonar.projectName>
+        <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+        <!-- The seeder's made-up sample IPs (private and RFC 5737 documentation ranges) are intentional:
+             skip "hardcoded IP address" (java:S1313) for that package only. -->
+        <sonar.issue.ignore.multicriteria>seedIps</sonar.issue.ignore.multicriteria>
+        <sonar.issue.ignore.multicriteria.seedIps.ruleKey>java:S1313</sonar.issue.ignore.multicriteria.seedIps.ruleKey>
+        <sonar.issue.ignore.multicriteria.seedIps.resourceKey>**/seed/**</sonar.issue.ignore.multicriteria.seedIps.resourceKey>
     </properties>
 
     <dependencies>
@@ -56,6 +68,16 @@
     </dependencies>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <!-- Pins the scanner version so `mvn sonar:sonar` resolves it -->
+                <plugin>
+                    <groupId>org.sonarsource.scanner.maven</groupId>
+                    <artifactId>sonar-maven-plugin</artifactId>
+                    <version>${sonar-maven-plugin.version}</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
