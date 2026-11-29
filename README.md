@@ -718,9 +718,15 @@ All names use the reserved `.example` TLD, and all IPs come from private or docu
 
 ## SonarQube report
 
-The SonarQube projects page for both apps, after the code quality fixes and the move to 100% test coverage. Both pass the quality gate with 100% coverage and 0.0% duplication. The backend has no issues; the frontend has the 4 open code smells listed under [Latest results: frontend](#latest-results-frontend).
+The SonarQube projects page with all three projects, from the Harness pipeline's scans. All three pass the quality gate with 0.0% duplication:
 
-![SonarQube projects page: backend and frontend both pass the quality gate with 100% coverage](docs/sonarqube-report.png)
+| Project | Size | Issues | Coverage |
+|---|---|---|---|
+| Backend (Spring Boot) | 912 lines (Java, XML) | none | 100% |
+| Docker image (`Dockerfile`, IaC rules) | 28 lines | none | not applicable |
+| Frontend (Angular) | 1.1k lines (TypeScript, CSS, HTML) | 4 maintainability code smells, listed under [Latest results: frontend](#latest-results-frontend) | 100% |
+
+![SonarQube projects page: backend, Docker image and frontend projects all pass the quality gate; backend and frontend at 100% coverage](docs/sonarqube-report.png)
 
 ## Harness pipeline
 
