@@ -22,6 +22,9 @@
         <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
         <jacoco.version>0.8.16</jacoco.version>
         <sonar-maven-plugin.version>5.9.0.7382</sonar-maven-plugin.version>
+        <dependency-check.version>13.0.0</dependency-check.version>
+        <!-- NIST NVD scan fails the build at or above this CVSS v3 score (9 = critical; 11 = never fail) -->
+        <dependency-check.failBuildOnCVSS>9</dependency-check.failBuildOnCVSS>
 
         <!-- SonarQube analysis: `mvn verify sonar:sonar -Dsonar.token=...` (see README) -->
         <sonar.host.url>http://localhost:9000</sonar.host.url>
@@ -80,6 +83,33 @@
                     <groupId>org.sonarsource.scanner.maven</groupId>
                     <artifactId>sonar-maven-plugin</artifactId>
                     <version>${sonar-maven-plugin.version}</version>
+                </plugin>
+                <!-- NIST NVD vulnerability scan of the open-source Java libraries (runtime dependencies):
+                     `mvn dependency-check:check` -> target/dependency-check-report.html (see README) -->
+                <plugin>
+                    <groupId>org.owasp</groupId>
+                    <artifactId>dependency-check-maven</artifactId>
+                    <version>${dependency-check.version}</version>
+                    <configuration>
+                        <!-- Free NVD API key (https://nvd.nist.gov/developers/request-an-api-key); read from the
+                             environment so it is never committed. Without it the first NVD download is very slow. -->
+                        <nvdApiKeyEnvironmentVariable>NVD_API_KEY</nvdApiKeyEnvironmentVariable>
+                        <failBuildOnCVSS>${dependency-check.failBuildOnCVSS}</failBuildOnCVSS>
+                        <formats>
+                            <format>HTML</format>
+                            <format>JSON</format>
+                        </formats>
+                        <suppressionFiles>
+                            <suppressionFile>${project.basedir}/dependency-check-suppressions.xml</suppressionFile>
+                        </suppressionFiles>
+                        <!-- Java only: the frontend's npm packages are not part of this scan.
+                             Sonatype OSS Index needs its own credentials, so it is off. -->
+                        <ossIndexAnalyzerEnabled>false</ossIndexAnalyzerEnabled>
+                        <nodeAnalyzerEnabled>false</nodeAnalyzerEnabled>
+                        <nodeAuditAnalyzerEnabled>false</nodeAuditAnalyzerEnabled>
+                        <retireJsAnalyzerEnabled>false</retireJsAnalyzerEnabled>
+                        <assemblyAnalyzerEnabled>false</assemblyAnalyzerEnabled>
+                    </configuration>
                 </plugin>
             </plugins>
         </pluginManagement>

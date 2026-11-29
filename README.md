@@ -21,6 +21,125 @@ cd frontend-angular; npm install; npm start
 
 Open http://localhost:4200. The Angular dev server sends `/api/*` to the backend through `proxy.conf.json`.
 
+### Or run it as one Docker container
+
+The root [`Dockerfile`](Dockerfile) builds the Angular UI, bundles it into the Spring Boot jar, and runs both on one port. There's no proxy and no CORS, because the UI and API share an origin:
+
+```powershell
+docker build -t network-transactions .
+```
+
+```powershell
+docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data network-transactions
+```
+
+Open http://localhost:8080. The image is multi-stage: Node 24 builds the UI, Maven with JDK 25 builds the jar, and the runtime is `eclipse-temurin:25-jre`. It runs as a non-root `app` user and has a `HEALTHCHECK` against `/api/stats/summary`. The SQLite database lives in the `/app/data` volume. Deep links such as `/transactions` are forwarded to the Angular app by `SpaController`. The CI pipeline below builds the same image as `network-transactions:latest`.
+
+## CI/CD with Harness
+
+A [Harness Open Source](https://developer.harness.io/docs/open-source) server runs locally in Docker (`harness/harness` image, http://localhost:3000). Its pipeline, [`.harness/pipeline.yaml`](.harness/pipeline.yaml), tests both apps, gates them on SonarQube and a NIST vulnerability scan, builds the consolidated Docker image, scans the image definition, and smoke-tests the result.
+
+```mermaid
+flowchart LR
+    dev([git push]) --> harness[Harness Open Source<br/>localhost:3000]
+    harness --> tests
+
+    subgraph stage[" CI stage build-scan-package: one shared workspace "]
+        direction LR
+        subgraph tests[1 - Tests, in parallel]
+            bt[backend-tests<br/>mvn verify<br/>JUnit + JaCoCo]
+            ft[frontend-tests<br/>npm run test:coverage<br/>Vitest + V8]
+        end
+        subgraph scans[2 - Scans, in parallel]
+            sb[sonar-backend<br/>quality gate]
+            sf[sonar-frontend<br/>quality gate]
+            nvd[nist-nvd-scan<br/>OWASP Dependency-Check<br/>fail at CVSS ≥ 9]
+        end
+        build[3 - docker-build<br/>network-transactions:latest<br/>+ ci-timestamp tag]
+        si[4 - sonar-image<br/>Dockerfile IaC rules]
+        smoke[5 - smoke-test<br/>run image, check UI + API]
+        tests --> scans --> build --> si --> smoke
+    end
+
+    sb & sf & si -.-> sonar[(SonarQube<br/>localhost:9000)]
+    nvd -.-> nist[(NIST NVD<br/>CVE database)]
+    build -.-> docker[(Host Docker<br/>runnable image)]
+    smoke -.-> docker
+```
+
+**How it fits together:**
+- **One CI stage.** Harness stages don't share files, so test, scan, build and verify run as steps of one stage that share the cloned workspace. Steps inside a `parallel` block run at the same time. The pipeline stops at the first failing step.
+- **Each step runs in its own container** on your Docker (Harness has the Docker socket mounted): `maven:3.9-eclipse-temurin-25`, `node:24-alpine`, `sonarsource/sonar-scanner-cli`, and `docker:cli`.
+- **Caches** for Maven (which also holds the NVD database, about 1 GB after the first update), npm and the Sonar scanner are host-path volumes, so later runs are much faster.
+- **SonarQube** is reached at `http://host.docker.internal:9000`. Every scan uses `sonar.qualitygate.wait=true`, so a failed quality gate fails the pipeline.
+- **The image is built on the host's Docker** through the mounted socket, so `network-transactions:latest` (plus a `ci-<timestamp>` tag) is ready to `docker run` when the pipeline finishes.
+- **"Scanning the image":** SonarQube analyzes source code, not image layers. The `sonar-image` step scans the image *definition* (the `Dockerfile` and `.dockerignore`) with SonarQube's IaC Docker rules, as a third SonarQube project, `network-transactions-image`. The code inside the image is covered by the backend and frontend scans of the same commit. The Java libraries inside it are covered by the NIST scan.
+- **Secrets** (`sonar_token`, `nvd_api_key`) are stored in the Harness space and passed to steps with `${{ secrets.get("...") }}`. They are never in the repository.
+
+### NIST vulnerability scan of the Java libraries
+
+[OWASP Dependency-Check](https://owasp.org/www-project-dependency-check/) matches every runtime Maven dependency of the backend (Spring Boot, Hibernate, Jackson, Tomcat, the SQLite driver and their transitive libraries) against the **NIST National Vulnerability Database (NVD)** and the CISA Known Exploited Vulnerabilities list. It's configured in `backend-springboot/pom.xml`:
+
+| Setting | Value |
+|---|---|
+| Fail threshold | CVSS **≥ 9** (critical), set by the `dependency-check.failBuildOnCVSS` property; use `11` to report without failing |
+| NVD API key | read from the `NVD_API_KEY` environment variable, never from a file |
+| Reports | `target/dependency-check-report.html` and `.json` |
+| Suppressions | [`dependency-check-suppressions.xml`](backend-springboot/dependency-check-suppressions.xml): reviewed false positives only, each with a reason and an expiry date |
+| Analyzers | Java/Maven only. Sonatype OSS Index (needs its own account) and the npm analyzers are off |
+
+Run it locally:
+
+```powershell
+cd backend-springboot; mvn dependency-check:check
+```
+
+It needs a free NVD API key. Request one at https://nvd.nist.gov/developers/request-an-api-key (with an email address), then store it as a user environment variable:
+
+```powershell
+[Environment]::SetEnvironmentVariable('NVD_API_KEY', '<your key>', 'User')
+```
+
+The first run downloads the NVD database, which takes several minutes. Later runs only fetch updates.
+
+### Run the pipeline
+
+One-time setup:
+
+1. **Start Harness** (already done on this machine; the container is named `harness`):
+   ```powershell
+   docker run -d --name harness -p 3000:3000 -p 3022:3022 -v //var/run/docker.sock:/var/run/docker.sock -v harness-data:/data --restart unless-stopped harness/harness:latest
+   ```
+2. **Sign up** at http://localhost:3000. The first account becomes the admin.
+3. **Create a Harness token** (your user menu → **New token**) and store it, along with the SonarQube token and the NVD key, as user environment variables:
+   ```powershell
+   [Environment]::SetEnvironmentVariable('HARNESS_TOKEN', '<harness token>', 'User')
+   ```
+4. **Create the space, repo, secrets and pipeline, and push the code to Harness** (open a new terminal first so it sees the variables):
+   ```powershell
+   node .claude/skills/harness-pipeline-setup/scripts/harness.mjs setup --space network-transactions --repo network-transactions --pipeline build-scan-package --config .harness/pipeline.yaml --secret sonar_token=SONAR_TOKEN --secret nvd_api_key=NVD_API_KEY
+   ```
+
+Each run:
+
+```powershell
+node .claude/skills/harness-pipeline-setup/scripts/harness.mjs push --space network-transactions --repo network-transactions
+```
+
+```powershell
+node .claude/skills/harness-pipeline-setup/scripts/harness.mjs run --space network-transactions --repo network-transactions --pipeline build-scan-package
+```
+
+`run` prints a link to the execution in the Harness UI, then each step's status as it changes. If a step fails, it prints that step's last 60 log lines and exits with code 2. You can also start a run from the Harness UI: **Pipelines → build-scan-package → Run**.
+
+Harness keeps its own copy of the repository, so the pipeline runs whatever was last **pushed to Harness**. Push to GitHub as usual, and run `push` before `run`. In Claude Code, the `/harness-pipeline-setup` project skill performs and explains all of these steps.
+
+When it finishes, run the new image:
+
+```powershell
+docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data network-transactions:latest
+```
+
 ## Frontend tests (Vitest)
 
 ### How the test setup works
@@ -103,13 +222,14 @@ Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run th
 
 ### Backend test suite
 
-52 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,900 instructions, 0 of 56 branches and 0 of 259 lines missed.
+55 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,905 instructions, 0 of 56 branches and 0 of 261 lines missed.
 
 | Test class | Kind | What it covers |
 |---|---|---|
 | `DnsClientControllerTest` | MockMvc + SQLite | `/api/clients`: list, get, create, update, delete, 404 / 409 / 400 responses, deleting a client together with its transactions, the `active` default |
 | `NetworkTransactionControllerTest` | MockMvc + SQLite | `/api/transactions`: paging, sorting (including by the joined client hostname), every filter, create with and without a timestamp, update, delete, 404 / 400 responses |
 | `StatsControllerTest` | MockMvc + SQLite | requests per hour (default, per client, range clamping), summary, CORS preflight allowed from `localhost:4200` and refused from other origins |
+| `SpaControllerTest` | MockMvc | Angular deep links (`/transactions`, `/clients`) forward to `index.html` in the Docker image |
 | `NetworkTransactionsApplicationTests` | Spring context | seeded data, hourly buckets, starting the app through `main()` |
 | `SampleDataSeederTest` | Unit (Mockito, fixed `Clock`) | skips seeding when data exists; generated clients and transactions; every protocol and status; the incident spike; weekday, night and weekend traffic weights |
 | `HostnameRegexTest` | Unit | valid and invalid hostnames, and a 10,000-character input |
@@ -136,6 +256,7 @@ Both apps are analyzed by a local [SonarQube](https://www.sonarsource.com/produc
 |---|---|---|---|---|
 | Backend | `network-transactions-backend` | `sonar-maven-plugin` | `backend-springboot/pom.xml` | JaCoCo XML |
 | Frontend | `network-transactions-frontend` | SonarScanner CLI (`@sonar/scan` npm package) | `frontend-angular/sonar-project.properties` | Vitest + V8 `lcov.info` |
+| Docker image definition | `network-transactions-image` | `sonarsource/sonar-scanner-cli` (CI pipeline) | `.harness/pipeline.yaml` (`sonar-image` step) | n/a (`Dockerfile` IaC rules) |
 
 To run a scan:
 

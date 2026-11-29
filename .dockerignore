@@ -1,0 +1,13 @@
+# Keep the build context small and free of local build output, data and secrets
+.git
+.claude
+docs
+**/node_modules
+**/dist
+**/.angular
+**/coverage
+**/.scannerwork
+**/target
+**/data
+**/*.db
+*.md

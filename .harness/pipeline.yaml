@@ -1,0 +1,161 @@
+# Harness Open Source CI pipeline: test -> scan (SonarQube + NIST NVD) -> build the consolidated Docker image
+# -> scan the image definition -> smoke-test the image. See README "CI/CD with Harness" for setup.
+#
+# Needs, in the Harness project:
+#   secrets  sonar_token  (SonarQube user token)
+#            nvd_api_key  (NIST NVD API key, https://nvd.nist.gov/developers/request-an-api-key)
+# and on the Docker host: SonarQube on port 9000. The image is built on the host's Docker (socket mount),
+# so `network-transactions:latest` is runnable locally afterwards.
+kind: pipeline
+spec:
+  stages:
+    - name: build-scan-package
+      type: ci
+      spec:
+        envs:
+          # Step containers reach host services (SonarQube, the smoke-test container) through Docker Desktop
+          SONAR_HOST_URL: http://host.docker.internal:9000
+          IMAGE: network-transactions
+        volumes:
+          # Caches on the Docker host, so Maven/npm downloads and the NVD database survive between runs
+          - name: m2
+            type: host
+            spec:
+              path: /var/lib/harness-ci-cache/m2
+          - name: npm
+            type: host
+            spec:
+              path: /var/lib/harness-ci-cache/npm
+          - name: sonar
+            type: host
+            spec:
+              path: /var/lib/harness-ci-cache/sonar
+          - name: dockersock
+            type: host
+            spec:
+              path: /var/run/docker.sock
+        steps:
+          # ---- 1. Unit tests with coverage (backend JUnit + JaCoCo, frontend Vitest + V8) ----
+          - type: parallel
+            spec:
+              steps:
+                - name: backend-tests
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    script: |-
+                      cd backend-springboot
+                      mvn -B -ntp verify
+                - name: frontend-tests
+                  type: run
+                  spec:
+                    container: node:24-alpine
+                    mount:
+                      - name: npm
+                        path: /root/.npm
+                    script: |-
+                      cd frontend-angular
+                      npm ci --no-audit --no-fund
+                      npm run test:coverage
+
+          # ---- 2. Code quality and security scans of everything that goes into the image ----
+          - type: parallel
+            spec:
+              steps:
+                - name: sonar-backend
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    envs:
+                      SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
+                    script: |-
+                      cd backend-springboot
+                      mvn -B -ntp sonar:sonar -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.qualitygate.wait=true
+                - name: sonar-frontend
+                  type: run
+                  spec:
+                    container: sonarsource/sonar-scanner-cli:latest
+                    mount:
+                      - name: sonar
+                        path: /opt/sonar-scanner/.sonar/cache
+                    envs:
+                      SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
+                    script: |-
+                      cd frontend-angular
+                      sonar-scanner -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.qualitygate.wait=true
+                - name: nist-nvd-scan
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    envs:
+                      NVD_API_KEY: ${{ secrets.get("nvd_api_key") }}
+                    script: |-
+                      cd backend-springboot
+                      # OWASP Dependency-Check against the NIST NVD; fails at CVSS >= 9 (pom: dependency-check.failBuildOnCVSS)
+                      mvn -B -ntp dependency-check:check
+                      echo "Vulnerable dependencies (NIST NVD):"
+                      grep -o '"cve":"[^"]*"\|"name":"CVE-[^"]*"' target/dependency-check-report.json | sort -u || echo "none"
+
+          # ---- 3. Build the consolidated runnable image on the host's Docker ----
+          - name: docker-build
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              script: |-
+                TAG="ci-$(date -u +%Y%m%d-%H%M%S)"
+                docker build --pull -t "$IMAGE:latest" -t "$IMAGE:$TAG" .
+                docker image ls "$IMAGE"
+
+          # ---- 4. SonarQube scan of the image definition (Dockerfile + .dockerignore) ----
+          - name: sonar-image
+            type: run
+            spec:
+              container: sonarsource/sonar-scanner-cli:latest
+              mount:
+                - name: sonar
+                  path: /opt/sonar-scanner/.sonar/cache
+              envs:
+                SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
+              script: |-
+                sonar-scanner \
+                  -Dsonar.host.url="$SONAR_HOST_URL" \
+                  -Dsonar.projectKey=network-transactions-image \
+                  -Dsonar.projectName="Network Transactions - Docker image" \
+                  -Dsonar.sources=Dockerfile,.dockerignore \
+                  -Dsonar.qualitygate.wait=true
+
+          # ---- 5. Smoke-test the new image: start it, check the UI and the API, remove it ----
+          - name: smoke-test
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              script: |-
+                docker rm -f nt-smoke >/dev/null 2>&1 || true
+                docker run -d --name nt-smoke -p 18080:8080 "$IMAGE:latest"
+                ok=""
+                for i in $(seq 1 60); do
+                  if wget -qO- http://host.docker.internal:18080/api/stats/summary > /tmp/summary.json 2>/dev/null; then ok=1; break; fi
+                  sleep 2
+                done
+                docker logs --tail 20 nt-smoke
+                if [ -z "$ok" ]; then docker rm -f nt-smoke; echo "API did not come up"; exit 1; fi
+                echo "API: $(cat /tmp/summary.json)"
+                wget -qO- http://host.docker.internal:18080/ | grep -q '<app-root' || { docker rm -f nt-smoke; echo "UI not served"; exit 1; }
+                wget -qO- http://host.docker.internal:18080/transactions | grep -q '<app-root' || { docker rm -f nt-smoke; echo "Deep link not served"; exit 1; }
+                echo "UI and API OK"
+                docker rm -f nt-smoke

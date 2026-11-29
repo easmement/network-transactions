@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OWASP Dependency-Check suppressions (NIST NVD scan).
+  Only suppress a finding after reviewing it, and say why. Example:
+
+  <suppress until="2027-01-01Z">
+      <notes>CVE-XXXX-YYYY: affects feature Z, which this app does not use. Reviewed 2026-11-29.</notes>
+      <packageUrl regex="true">^pkg:maven/org\.example/library@.*$</packageUrl>
+      <cve>CVE-XXXX-YYYY</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+</suppressions>

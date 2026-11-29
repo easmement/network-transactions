@@ -1,0 +1,92 @@
+# Harness Open Source pipeline template: tests -> SonarQube + NIST NVD scans -> docker build -> image scan -> smoke test.
+# Replace the <...> placeholders and adapt the scripts to the project. Secrets: sonar_token, nvd_api_key.
+kind: pipeline
+spec:
+  stages:
+    - name: build-scan-package
+      type: ci
+      spec:
+        envs:
+          SONAR_HOST_URL: http://host.docker.internal:9000
+          IMAGE: <image-name>
+        volumes:
+          - name: m2
+            type: host
+            spec:
+              path: /var/lib/harness-ci-cache/m2
+          - name: dockersock
+            type: host
+            spec:
+              path: /var/run/docker.sock
+        steps:
+          - type: parallel
+            spec:
+              steps:
+                - name: tests
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    script: |-
+                      cd <maven-project-dir>
+                      mvn -B -ntp verify
+          - type: parallel
+            spec:
+              steps:
+                - name: sonar
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    envs:
+                      SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
+                    script: |-
+                      cd <maven-project-dir>
+                      mvn -B -ntp sonar:sonar -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.qualitygate.wait=true
+                - name: nist-nvd-scan
+                  type: run
+                  spec:
+                    container: maven:3.9-eclipse-temurin-25
+                    mount:
+                      - name: m2
+                        path: /root/.m2
+                    envs:
+                      NVD_API_KEY: ${{ secrets.get("nvd_api_key") }}
+                    script: |-
+                      cd <maven-project-dir>
+                      mvn -B -ntp dependency-check:check
+          - name: docker-build
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              script: |-
+                docker build --pull -t "$IMAGE:latest" -t "$IMAGE:ci-$(date -u +%Y%m%d-%H%M%S)" .
+          - name: sonar-image
+            type: run
+            spec:
+              container: sonarsource/sonar-scanner-cli:latest
+              envs:
+                SONAR_TOKEN: ${{ secrets.get("sonar_token") }}
+              script: |-
+                sonar-scanner -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey=<image-project-key> \
+                  -Dsonar.sources=Dockerfile -Dsonar.qualitygate.wait=true
+          - name: smoke-test
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              script: |-
+                docker rm -f smoke >/dev/null 2>&1 || true
+                docker run -d --name smoke -p 18080:<app-port> "$IMAGE:latest"
+                for i in $(seq 1 60); do wget -qO- http://host.docker.internal:18080/<health-path> && break; sleep 2; done \
+                  || { docker logs smoke; docker rm -f smoke; exit 1; }
+                docker rm -f smoke

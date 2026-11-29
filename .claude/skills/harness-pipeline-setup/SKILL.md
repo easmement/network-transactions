@@ -1,0 +1,104 @@
+---
+name: harness-pipeline-setup
+description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image and smoke-tests it; then push the code, run the pipeline and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, or to (re)run the Harness pipeline.
+---
+
+# Harness Open Source CI/CD pipeline with SonarQube + NIST NVD scans
+
+Builds on a local Docker host:
+- **Harness Open Source** at `http://localhost:3000` (`harness/harness` image)
+- **SonarQube** at `http://localhost:9000` (see the `sonarqube-scan` skill for configuring each project)
+
+Files in this skill:
+- `scripts/harness.mjs` - Harness REST API helper (Node 18+): `setup` (space, repo, push, secrets, pipeline),
+  `push`, and `run` (trigger, follow step statuses, print failed step logs; exit 2 on failure).
+- `assets/pipeline-template.yaml` - pipeline skeleton with the patterns below. Adapt the steps to the project.
+
+Reference implementation in this repo: `.harness/pipeline.yaml`, `Dockerfile`, README "CI/CD with Harness".
+
+## 1. Start Harness (ask first if no container exists)
+
+```bash
+docker ps --filter name=harness --format '{{.Names}} {{.Status}}'
+docker run -d --name harness -p 3000:3000 -p 3022:3022 \
+  -v //var/run/docker.sock:/var/run/docker.sock -v harness-data:/data \
+  --restart unless-stopped harness/harness:latest      # '//' keeps Git Bash from rewriting the path
+```
+
+The Docker socket mount is required: Harness runs every pipeline step as a container on the host's Docker.
+Check that `curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/` returns 200.
+
+## 2. Things only the user can do (never do these for them)
+
+- **Sign up.** The first account created at `http://localhost:3000` becomes the admin. Never create accounts or
+  type passwords for the user.
+- **Harness token:** user menu -> **New token** -> stored as a user environment variable `HARNESS_TOKEN`.
+- **SonarQube token:** `SONAR_TOKEN` (see the `sonarqube-scan` skill).
+- **NIST NVD API key:** free, requested with an email address at https://nvd.nist.gov/developers/request-an-api-key,
+  stored as `NVD_API_KEY`. Dependency-Check 13 **fails** with an empty key ("Invalid API Key, length of 0"),
+  so the scan can't run without one.
+
+Ask them to store each value without pasting it into the chat:
+```powershell
+[Environment]::SetEnvironmentVariable('HARNESS_TOKEN', '<token>', 'User')
+```
+Never print, log, or commit any of these values. When checking, print only "set" or "not set". Never use
+`${VAR:-not set}` with a real variable: it prints the value when the variable is set.
+
+## 3. Write the pipeline (`.harness/pipeline.yaml`)
+
+Harness Open Source pipeline facts (from the docs and the running instance's `/openapi.yaml`):
+- `kind: pipeline` -> `spec.stages[]` with `type: ci` -> `spec.steps[]`. Step types: `run`, `plugin`,
+  `background`, `parallel`. Steps run in order; wrap steps in `type: parallel` to run them together.
+- **Stages share no files.** Keep test -> scan -> build -> verify in **one stage**; the workspace (the repo
+  root) is shared between the steps of a stage.
+- Run step: `container` (an image, or `{image, privileged, network, network_mode, pull}`), `script`, `envs`,
+  `shell`, and `mount: [{name, path}]`.
+- Stage `volumes`: `type: host` with `spec.path` (a Docker host path; used for caches and
+  `/var/run/docker.sock`), or `type: temp`.
+- Secrets: `${{ secrets.get("name") }}` in `envs`. Secrets are created in the space (step 4).
+- Step containers reach host services through `http://host.docker.internal:<port>` (Docker Desktop).
+- Conditions: `when: failure()`, `when: build.event == "manual"`, etc.
+
+Recommended steps (see `assets/pipeline-template.yaml`):
+1. **Tests with coverage**, in parallel per app. Maven: `mvn -B -ntp verify` (JaCoCo); npm: `npm ci` plus a coverage script (lcov).
+2. **Scans**, in parallel:
+   - SonarQube per project with `-Dsonar.host.url=$SONAR_HOST_URL -Dsonar.qualitygate.wait=true`, so a failed
+     quality gate fails the pipeline. Maven: `mvn sonar:sonar`; others: the `sonarsource/sonar-scanner-cli` image.
+   - **NIST NVD scan:** `mvn dependency-check:check` (OWASP Dependency-Check Maven plugin, configured in the
+     pom with `nvdApiKeyEnvironmentVariable=NVD_API_KEY`, `failBuildOnCVSS` and a suppression file; OSS Index
+     disabled unless the user has OSS Index credentials). For npm-only projects, run the
+     `owasp/dependency-check` image or use `npm audit` (GitHub Advisory Database, not NIST).
+3. **Docker build** with `docker:cli` and the host socket mounted, so the image stays runnable on the host.
+4. **SonarQube scan of the image definition.** SonarQube can't scan a built image's binary layers. It analyzes
+   the Dockerfile with its IaC Docker rules (`-Dsonar.sources=Dockerfile,.dockerignore`, its own project key).
+5. **Smoke test:** `docker run` the new image on a spare port, wait for the health endpoint at
+   `host.docker.internal:<port>`, check the UI and API, then `docker rm -f`.
+
+Mount host-path caches for `/root/.m2` (this also holds the NVD database, about 1 GB after the first update),
+npm and the Sonar scanner. Without them, every run downloads everything again.
+
+## 4. Configure Harness and run
+
+From the repo root (commit first: the pipeline runs what is **pushed to Harness**, not the working tree):
+
+```bash
+node <skill-dir>/scripts/harness.mjs setup --space <space> --repo <repo> --pipeline <id> \
+  --config .harness/pipeline.yaml --secret sonar_token=SONAR_TOKEN --secret nvd_api_key=NVD_API_KEY
+node <skill-dir>/scripts/harness.mjs run --space <space> --repo <repo> --pipeline <id>
+```
+
+- `setup` is idempotent. It creates what is missing, updates secrets, and pushes `HEAD`.
+- After later commits, run `push` and then `run`. Harness keeps its own copy of the repo. Keep pushing to GitHub as usual;
+  Harness is an extra remote.
+- Run `run` in the background (the first run downloads images, dependencies and the NVD database).
+- `run` prints a link to the execution and each step's status changes. For failed steps it prints the
+  last 60 log lines. Diagnose from those logs; don't rerun blindly.
+
+## 5. Report back
+
+Report the result per step, the SonarQube quality gates (use the `sonarqube-scan` skill's summary script per
+project), the NIST NVD findings (vulnerable dependencies and highest CVSS score from
+`target/dependency-check-report.json`), and the image tag that was built. When the NVD scan fails on a CVE:
+offer to upgrade the dependency first, and suppress the finding (with a reason and an expiry date) only if
+the user confirms it doesn't apply.
