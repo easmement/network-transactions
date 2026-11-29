@@ -154,7 +154,7 @@ public class SampleDataSeeder implements ApplicationRunner {
     }
 
     /** 0.15 overnight, rising to 1.0 around 14:00 on weekdays; weekends at 40%. */
-    private static double trafficWeight(LocalDateTime ts) {
+    static double trafficWeight(LocalDateTime ts) {
         double hour = ts.getHour() + ts.getMinute() / 60.0;
         double business = (hour >= 7 && hour <= 21) ? Math.sin(Math.PI * (hour - 7) / 14) : 0;
         double weight = 0.15 + 0.85 * business;

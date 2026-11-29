@@ -37,7 +37,8 @@ public interface NetworkTransactionRepository
             + "where t.status <> com.jvodev.networktransactions.domain.TransactionStatus.SUCCESS")
     long countFailures();
 
-    @Modifying
+    /** Bulk delete; clears the persistence context so deleted rows can't be read back from its cache. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("delete from NetworkTransaction t where t.client.id = :clientId")
     int deleteByClientId(@Param("clientId") Long clientId);
 }

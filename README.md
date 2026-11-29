@@ -39,6 +39,33 @@ cd backend-springboot; mvn test site
 
 Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run the tests itself; it reports on the last test run, so keep `test` in the command.
 
+### Test suite
+
+52 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,900 instructions, 0 of 56 branches and 0 of 259 lines missed.
+
+| Test class | Kind | What it covers |
+|---|---|---|
+| `DnsClientControllerTest` | MockMvc + SQLite | `/api/clients`: list, get, create, update, delete, 404 / 409 / 400 responses, deleting a client together with its transactions, the `active` default |
+| `NetworkTransactionControllerTest` | MockMvc + SQLite | `/api/transactions`: paging, sorting (including by the joined client hostname), every filter, create with and without a timestamp, update, delete, 404 / 400 responses |
+| `StatsControllerTest` | MockMvc + SQLite | requests per hour (default, per client, range clamping), summary, CORS preflight allowed from `localhost:4200` and refused from other origins |
+| `NetworkTransactionsApplicationTests` | Spring context | seeded data, hourly buckets, starting the app through `main()` |
+| `SampleDataSeederTest` | Unit (Mockito, fixed `Clock`) | skips seeding when data exists; generated clients and transactions; every protocol and status; the incident spike; weekday, night and weekend traffic weights |
+| `HostnameRegexTest` | Unit | valid and invalid hostnames, and a 10,000-character input |
+| `EntityAccessorsTest` | Unit | every field of both JPA entities |
+
+The integration tests share one cached Spring context with a freshly seeded `target/test-network-transactions.db`. Each test runs in a transaction that is rolled back afterwards, so tests don't affect each other.
+
+### JUnit test failures found and how they were resolved
+
+The first run of the new tests had **7 failures out of 52**. Two of them exposed real bugs in the application. Later steps also turned up a hidden 30-second stall and three new SonarQube issues in the test code:
+
+| # | Symptom | Root cause | Resolution |
+|---|---|---|---|
+| 1 | `NullPointerException: "t" is null` in `TransactionDto.from` (4 tests); `GET /api/transactions/1` returned 404; the summary showed 0 failures | **App bug.** With `ddl-auto=create`/`create-drop`, Hibernate's SQLite dialect wrote the `network_transaction.id` column *with no type*. Only `id integer primary key` makes SQLite generate ids, so every transaction was saved with a `NULL` id and read back as `null`. The dev database worked only because it had been created with `ddl-auto=update`, which writes `id integer`. | Added an explicit [`schema.sql`](backend-springboot/src/main/resources/schema.sql) with `id integer primary key`, applied on every start (`spring.sql.init.mode=always`, `ddl-auto=none`). It uses `CREATE ... IF NOT EXISTS`, so existing databases keep working. |
+| 2 | After deleting a client, `GET` on one of its transactions still returned 200 | **App bug.** `deleteByClientId` is a bulk JPQL delete, which bypasses Hibernate's first-level cache, so the deleted transactions could still be read from the cache within the same transaction. | `@Modifying(flushAutomatically = true, clearAutomatically = true)` on `NetworkTransactionRepository.deleteByClientId`. |
+| 3 | The `main()` test took about 38 s, and the log showed `HikariPool-2 - Connection is not available, request timed out after 30001ms` | **Test setup.** The test ran inside the base class's rolled-back test transaction. While that transaction was active, the connection used to run `schema.sql` stayed bound to it, so Hibernate waited for the only connection in the pool. | That one test runs outside a transaction: `@Transactional(propagation = NOT_SUPPORTED)`. The test class now takes about 8 s, down from about 38 s. |
+| 4 | The SonarQube quality gate failed on 3 new issues (`new_violations`) | **Test code.** The tests pulled `"id"` out of JSON responses with regexes such as `(?s).*"id":(\d+).*`, which can backtrack badly on large input. | Replaced them with `JsonPath.read(body, "$.id")`. |
+
 ## Code quality (SonarQube)
 
 The backend is analyzed by a local [SonarQube](https://www.sonarsource.com/products/sonarqube/) server running in Docker at http://localhost:9000. The scanner settings, including the JaCoCo coverage report path, are in `backend-springboot/pom.xml`.
@@ -75,9 +102,9 @@ In Claude Code, the project skill `/sonarqube-scan` runs all of these steps.
 | Security | 0 vulnerabilities | A |
 | Security review | 0 hotspots | A |
 | Maintainability | 0 code smells, 0 min debt | A |
-| Coverage | 62.5% (lines 61.8%, branches 66.1%) | |
+| Coverage | 100.0% (lines 100.0%, branches 100.0%) | |
 | Duplications | 0.0% | |
-| Size | 866 lines of code, cognitive complexity 26 | |
+| Size | 871 lines of code, cognitive complexity 26 | |
 
 No open issues.
 <!-- sonar:end -->
