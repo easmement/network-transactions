@@ -116,7 +116,7 @@ The tested image is stored in a local **JFrog Container Registry** (JCR, the fre
 | Image | `localhost:8082/docker-local/network-transactions:<tag>` |
 | Database | its own PostgreSQL 16 container (`jcr-postgres`). Current Artifactory 7.x releases no longer start on the embedded database |
 
-Docker allows plain HTTP to registries on `localhost`, so no TLS or `insecure-registries` setting is needed.
+**Why crane instead of `docker push` and `docker pull`:** JCR serves the registry over plain HTTP on port 8082. On Docker Desktop, the daemon still insists on HTTPS for it (`remote error: tls: unrecognized name`), for `localhost` and `127.0.0.1` alike, even though `127.0.0.0/8` is on its insecure-registry list. So pushing and pulling go through [crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane) (Google's registry tool, `gcr.io/go-containerregistry/crane:debug`, about 20 MB), which talks to JCR over HTTP with `--insecure`. The pipeline does the same. JCR itself, its UI and its REST API are unaffected.
 
 One-time setup:
 
@@ -140,21 +140,39 @@ One-time setup:
    node .claude/skills/harness-pipeline-setup/scripts/harness.mjs setup --space network-transactions --repo network-transactions --pipeline build-scan-package --config .harness/pipeline.yaml --secret sonar_token=SONAR_TOKEN --secret nvd_api_key=NVD_API_KEY --secret jfrog_user=JFROG_USER --secret jfrog_token=JFROG_TOKEN
    ```
 
-Push an image by hand:
+The pipeline publishes automatically. To work with the registry by hand, first load the credentials into the current PowerShell session (crane receives them as environment variables, never on the command line):
 
 ```powershell
-$env:JFROG_TOKEN = [Environment]::GetEnvironmentVariable('JFROG_TOKEN','User'); $env:JFROG_TOKEN | docker login localhost:8082 -u ([Environment]::GetEnvironmentVariable('JFROG_USER','User')) --password-stdin
+$env:JFROG_USER = [Environment]::GetEnvironmentVariable('JFROG_USER','User'); $env:JFROG_TOKEN = [Environment]::GetEnvironmentVariable('JFROG_TOKEN','User')
 ```
+
+List the tags in JFrog:
 
 ```powershell
-docker tag network-transactions:latest localhost:8082/docker-local/network-transactions:latest; docker push localhost:8082/docker-local/network-transactions:latest
+docker run --rm -e JFROG_USER -e JFROG_TOKEN --entrypoint sh gcr.io/go-containerregistry/crane:debug -c 'echo "$JFROG_TOKEN" | crane auth login host.docker.internal:8082 -u "$JFROG_USER" --password-stdin >/dev/null && crane ls --insecure host.docker.internal:8082/docker-local/network-transactions'
 ```
 
-Pull and run it from the registry:
+Push a local image (here `network-transactions:latest`). The image goes through a temporary `nt.tar` in the current folder, because Windows PowerShell would corrupt a binary stream piped between two programs:
 
 ```powershell
-docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data localhost:8082/docker-local/network-transactions:latest
+docker save network-transactions:latest -o nt.tar; docker run --rm -e JFROG_USER -e JFROG_TOKEN -v "${PWD}:/work" --entrypoint sh gcr.io/go-containerregistry/crane:debug -c 'echo "$JFROG_TOKEN" | crane auth login host.docker.internal:8082 -u "$JFROG_USER" --password-stdin && crane push --insecure /work/nt.tar host.docker.internal:8082/docker-local/network-transactions:latest'; Remove-Item nt.tar
 ```
+
+Pull the image from JFrog into Docker, then run it:
+
+```powershell
+docker run --rm -e JFROG_USER -e JFROG_TOKEN -v "${PWD}:/work" --entrypoint sh gcr.io/go-containerregistry/crane:debug -c 'echo "$JFROG_TOKEN" | crane auth login host.docker.internal:8082 -u "$JFROG_USER" --password-stdin >/dev/null && crane pull --insecure host.docker.internal:8082/docker-local/network-transactions:latest /work/nt.tar'; docker load -i nt.tar; Remove-Item nt.tar
+```
+
+`docker load` keeps the registry name, so give the image its short name before running it:
+
+```powershell
+docker tag host.docker.internal:8082/docker-local/network-transactions:latest network-transactions:latest; docker run -d --name network-transactions -p 8080:8080 -v nt-data:/app/data network-transactions:latest
+```
+
+crane prints a "credentials are stored unencrypted" warning. That refers to a file inside its own throwaway container (`--rm`), which is deleted when the command ends.
+
+You can also browse the image in the JFrog UI: **Artifactory → Artifacts → docker-local → network-transactions**.
 
 ### Run the pipeline
 
@@ -189,6 +207,8 @@ node .claude/skills/harness-pipeline-setup/scripts/harness.mjs run --space netwo
 Harness keeps its own copy of the repository, so the pipeline runs whatever was last **pushed to Harness**. Push to GitHub as usual, and run `push` before `run`. In Claude Code, the `/harness-pipeline-setup` project skill performs and explains all of these steps.
 
 ### Latest pipeline run
+
+**Run #5 (2026-11-29), the first with JFrog publishing, passed all 10 steps in 2 min 26 s.** `publish-jcr` took 10 s and added `ci-20261129-171831` and `latest` to `docker-local/network-transactions`.
 
 Run #3 (2026-11-29) passed all 9 steps in **6 min 45 s**. Runs #1 and #2 failed on the frontend SonarQube scan; the fixes are below. Run #4, with the caches warm, passed in **2 min 9 s**: the NIST scan took 8 s once the NVD database was cached, and the Docker build took 2 s because every layer was cached.
 
@@ -473,3 +493,9 @@ The SonarQube projects page for both apps, after the code quality fixes and the 
 Run #3 of the `build-scan-package` pipeline in the local Harness Open Source UI. All nine steps passed in 6 min 45 s: clone, the two test steps, the three scans, the Docker build, the image scan and the smoke test. See [CI/CD with Harness](#cicd-with-harness) for how the pipeline works and how to run it.
 
 ![Harness Open Source: build-scan-package run #3, all nine steps passed in 6 minutes 45 seconds](docs/harness-build-scan-package.png)
+
+## JFrog Container Registry
+
+The `network-transactions` Docker package in the local JFrog Container Registry (**Artifactory → Packages**). This screenshot was taken after the first push, which created the `ci-20261129-161955` and `latest` tags (2 versions). Each pipeline run adds its own `ci-<timestamp>` tag and moves `latest`. See [Publish to JFrog Container Registry](#publish-to-jfrog-container-registry) for setup, pushing and pulling.
+
+![JFrog Container Registry: network-transactions Docker package in docker-local with 2 versions, latest ci-20261129-161955](docs/jfrog-container-registry.png)

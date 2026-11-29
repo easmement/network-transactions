@@ -1,6 +1,6 @@
 ---
 name: harness-pipeline-setup
-description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image and smoke-tests it; then push the code, run the pipeline and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, or to (re)run the Harness pipeline.
+description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image, smoke-tests it and optionally publishes it to a local JFrog Container Registry; then push the code, run the pipeline and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, publishing images to JFrog / Artifactory / JCR, or to (re)run the Harness pipeline.
 ---
 
 # Harness Open Source CI/CD pipeline with SonarQube + NIST NVD scans
@@ -82,6 +82,31 @@ folders as root, so the scanner fails with `Unable to create directory: /opt/son
 The scanner's download is small, so skip the cache. Host-path caches work for images that run as root
 (`maven`, `node`). For the same reason, the scanner can't create `.scannerwork` in the root-owned workspace.
 Always pass `-Dsonar.working.directory=/tmp/scannerwork` to `sonar-scanner-cli` steps.
+
+### Optional: publish to a local JFrog Container Registry (JCR)
+
+Reference: `infra/jfrog/docker-compose.yml` and the `publish-jcr` step in `.harness/pipeline.yaml`.
+- **JCR needs PostgreSQL.** Current Artifactory 7.x (`releases-docker.jfrog.io/jfrog/artifactory-jcr`) refuses
+  to start on its embedded database ("Cannot start the application with a database other than PostgreSQL").
+  Run it with a `postgres` service, and set `JF_SHARED_DATABASE_TYPE/DRIVER/URL/USERNAME/PASSWORD`. Generate the
+  DB password into a git-ignored `.env` and never print it.
+- **Set `JF_JFCONNECT_ENABLED=false`.** JCR doesn't ship the JFrog Connect service, but it's enabled by default.
+  Entitlement lookups then fail with `UNIMPLEMENTED` once a second, and the UI never gets past its loading screen.
+- The first start takes about 5 minutes. Check `/router/api/v1/system/health` (every service `HEALTHY`) and that
+  `/ui/login/` renders.
+- **User-only steps:** first login, accepting the EULA, changing the admin password, creating a Docker local
+  repository (the wizard's **Docker** option creates `docker-local`), and generating an access token
+  (`JFROG_USER`, `JFROG_TOKEN`). Then pass `--secret jfrog_user=JFROG_USER --secret jfrog_token=JFROG_TOKEN`
+  to `setup`. To check the token without printing it:
+  `curl -H "Authorization: Bearer $T" http://localhost:8082/artifactory/api/repositories?packageType=docker`.
+- **Don't use `docker push` or `docker pull` against it on Docker Desktop.** The daemon insists on HTTPS for the
+  HTTP-only registry (`tls: unrecognized name`), even though `127.0.0.0/8` is on its insecure list. Use crane
+  (`gcr.io/go-containerregistry/crane:debug`, about 20 MB; get the user's OK before the first pull) with `--insecure` at
+  `host.docker.internal:8082`. In the pipeline, stream it: `docker save IMG | docker run -i ... crane:debug sh -c
+  'cat > /tmp/i.tar && crane auth login ... --password-stdin && crane push --insecure /tmp/i.tar TARGET'`.
+  In Windows PowerShell, go through a file instead (`docker save -o`, then a volume mount), because PowerShell
+  corrupts binary pipes between programs. `docker load` of a crane-pulled tar keeps the registry name, so
+  `docker tag` it back.
 
 ## 4. Configure Harness and run
 
