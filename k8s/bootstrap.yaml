@@ -1,0 +1,65 @@
+# One-time cluster setup, applied by a cluster admin (your docker-desktop context):
+#   kubectl apply -f k8s/bootstrap.yaml
+# Creates the app namespace and a least-privilege deploy identity for the Harness promote pipeline:
+# "harness-deployer" can manage the app's resources in this namespace only - nothing cluster-wide.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: network-transactions
+  labels:
+    app.kubernetes.io/part-of: network-transactions
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: harness-deployer
+  namespace: network-transactions
+---
+# Long-lived token for the service account (revoke by deleting this Secret; a new one can be re-applied)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: harness-deployer-token
+  namespace: network-transactions
+  annotations:
+    kubernetes.io/service-account.name: harness-deployer
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: harness-deployer
+  namespace: network-transactions
+rules:
+  # The app itself
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # The JFrog image pull secret
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch"]
+  # Rollout status, logs and diagnostics
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: harness-deployer
+  namespace: network-transactions
+subjects:
+  - kind: ServiceAccount
+    name: harness-deployer
+    namespace: network-transactions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: harness-deployer

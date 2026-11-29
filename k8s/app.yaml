@@ -1,0 +1,113 @@
+# network-transactions on Kubernetes (Docker Desktop). Applied by the Harness promote pipeline
+# (.harness/promote.yaml), which replaces the image with an immutable JFrog digest and sets the change cause.
+#
+# The image is pulled from the local JFrog Container Registry with the "jfrog-pull" secret, which the
+# pipeline creates. Open the app with:  kubectl -n network-transactions port-forward svc/network-transactions 8090:80
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: network-transactions-data
+  namespace: network-transactions
+  labels:
+    app.kubernetes.io/name: network-transactions
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: network-transactions
+  namespace: network-transactions
+  labels:
+    app.kubernetes.io/name: network-transactions
+  annotations:
+    kubernetes.io/change-cause: "applied manually"
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  # SQLite on a ReadWriteOnce volume: one writer at a time, so stop the old pod before starting the new one
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: network-transactions
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: network-transactions
+    spec:
+      imagePullSecrets:
+        - name: jfrog-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999   # the image's "app" user
+        runAsGroup: 999
+        fsGroup: 999     # lets that user write the SQLite volume
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: host.docker.internal:8082/docker-local/network-transactions:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              memory: 768Mi
+          startupProbe:
+            httpGet:
+              path: /api/stats/summary
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36   # up to 3 minutes for the first start (schema + sample data)
+          readinessProbe:
+            httpGet:
+              path: /api/stats/summary
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/stats/summary
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: network-transactions-data
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: network-transactions
+  namespace: network-transactions
+  labels:
+    app.kubernetes.io/name: network-transactions
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: network-transactions
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      nodePort: 30080   # on every node; the pipeline's smoke test uses it over the "kind" Docker network

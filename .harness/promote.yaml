@@ -1,0 +1,181 @@
+# Harness Open Source pipeline "promote-to-k8s": promote an image that build-scan-package published to the
+# local JFrog Container Registry onto the Docker Desktop Kubernetes cluster. See README "Promote to Kubernetes".
+#
+# Flow: resolve the JFrog tag to an immutable digest -> let the cluster nodes pull from JFrog over HTTP ->
+# deploy that digest with a least-privilege service account -> smoke-test through the Service ->
+# record the promotion in JFrog (tag "k8s-local"). If any step fails, the rollback step reverts the rollout.
+#
+# Needs, in the Harness space (all created by the harness-pipeline-setup script from environment variables):
+#   jfrog_user, jfrog_token   JFrog Container Registry credentials (already used by build-scan-package)
+#   kube_token                token of the "harness-deployer" service account (k8s/bootstrap.yaml)
+#   kube_ca                   base64 CA certificate of the docker-desktop cluster
+kind: pipeline
+spec:
+  stages:
+    - name: promote-to-k8s
+      type: ci
+      spec:
+        envs:
+          # JFrog tag to promote (change to a ci-<timestamp> tag to promote or roll back to a specific build)
+          PROMOTE_TAG: latest
+          IMAGE: network-transactions
+          JCR_REGISTRY: host.docker.internal:8082
+          JCR_REPOSITORY: docker-local
+          # Docker Desktop's kind-based cluster: nodes are containers on the "kind" Docker network
+          K8S_API: https://desktop-control-plane:6443
+          K8S_NAMESPACE: network-transactions
+          K8S_NODE_NETWORK: kind
+          SMOKE_URL: http://desktop-control-plane:30080
+        volumes:
+          - name: dockersock
+            type: host
+            spec:
+              path: /var/run/docker.sock
+        steps:
+          # ---- 1. Which image? Resolve the tag to its digest, so exactly this build is deployed ----
+          - name: resolve-image
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              envs:
+                JFROG_USER: ${{ secrets.get("jfrog_user") }}
+                JFROG_TOKEN: ${{ secrets.get("jfrog_token") }}
+              script: |-
+                REPO="$JCR_REGISTRY/$JCR_REPOSITORY/$IMAGE"
+                # crane talks to JFrog over HTTP (Docker Desktop's daemon insists on HTTPS for this registry)
+                OUT=$(docker run --rm -e JFROG_USER -e JFROG_TOKEN -e REPO="$REPO" -e TAG="$PROMOTE_TAG" \
+                  --entrypoint sh gcr.io/go-containerregistry/crane:debug -c '
+                    set -e
+                    echo "$JFROG_TOKEN" | crane auth login "${REPO%%/*}" -u "$JFROG_USER" --password-stdin >/dev/null 2>&1
+                    D=$(crane digest --insecure "$REPO:$TAG")
+                    R=""
+                    for t in $(crane ls --insecure "$REPO" | grep "^ci-" | sort -r); do
+                      if [ "$(crane digest --insecure "$REPO:$t")" = "$D" ]; then R="$t"; break; fi
+                    done
+                    echo "$D ${R:-$TAG}"')
+                DIGEST="${OUT%% *}"; RELEASE="${OUT##* }"
+                case "$DIGEST" in sha256:*) ;; *) echo "Could not resolve $REPO:$PROMOTE_TAG: $OUT"; exit 1;; esac
+                echo "$REPO@$DIGEST" > .promote-image
+                echo "$RELEASE" > .promote-release
+                echo "Promoting $REPO:$PROMOTE_TAG = release $RELEASE"
+                echo "Image: $REPO@$DIGEST"
+
+          # ---- 2. Let every node's containerd pull from the HTTP-only JFrog registry ----
+          - name: configure-nodes
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              script: |-
+                NODES=$(docker ps --filter "network=$K8S_NODE_NETWORK" --filter "label=io.x-k8s.kind.role" --format '{{.Names}}')
+                [ -n "$NODES" ] || NODES=$(docker ps --filter "network=$K8S_NODE_NETWORK" --format '{{.Names}}' | grep '^desktop-')
+                [ -n "$NODES" ] || { echo "No Kubernetes node containers found on network $K8S_NODE_NETWORK"; exit 1; }
+                for n in $NODES; do
+                  docker exec -e REG="$JCR_REGISTRY" "$n" sh -c '
+                    d="/etc/containerd/certs.d/$REG"; mkdir -p "$d"
+                    printf "server = \"http://%s\"\n\n[host.\"http://%s\"]\n  capabilities = [\"pull\", \"resolve\"]\n  skip_verify = true\n" "$REG" "$REG" > "$d/hosts.toml"'
+                  echo "configured $n"
+                done
+
+          # ---- 3. Deploy the digest as the least-privilege harness-deployer account ----
+          - name: deploy
+            type: run
+            spec:
+              container:
+                image: alpine/kubectl:1.36.1
+                network: kind
+              envs:
+                KUBE_TOKEN: ${{ secrets.get("kube_token") }}
+                KUBE_CA: ${{ secrets.get("kube_ca") }}
+                JFROG_USER: ${{ secrets.get("jfrog_user") }}
+                JFROG_TOKEN: ${{ secrets.get("jfrog_token") }}
+              script: |-
+                set -e
+                IMAGE_REF="$(cat .promote-image)"; RELEASE="$(cat .promote-release)"
+                # kubeconfig and pull secret are written from environment variables, never passed as arguments
+                umask 077
+                printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: harness-deployer\n  user:\n    token: %s\ncontexts:\n- name: deploy\n  context:\n    cluster: local\n    user: harness-deployer\n    namespace: %s\ncurrent-context: deploy\n' \
+                  "$K8S_API" "$KUBE_CA" "$KUBE_TOKEN" "$K8S_NAMESPACE" > /tmp/kubeconfig
+                export KUBECONFIG=/tmp/kubeconfig
+                AUTH=$(printf '%s:%s' "$JFROG_USER" "$JFROG_TOKEN" | base64 | tr -d '\n')
+                DOCKERCFG=$(printf '{"auths":{"%s":{"auth":"%s"}}}' "$JCR_REGISTRY" "$AUTH" | base64 | tr -d '\n')
+                printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: jfrog-pull\ntype: kubernetes.io/dockerconfigjson\ndata:\n  .dockerconfigjson: %s\n' "$DOCKERCFG" | kubectl apply -f -
+                sed -e "s|image: .*/network-transactions:.*|image: $IMAGE_REF|" \
+                    -e "s|kubernetes.io/change-cause: .*|kubernetes.io/change-cause: \"promote $RELEASE via Harness\"|" \
+                    k8s/app.yaml | kubectl apply -f -
+                if ! kubectl rollout status deployment/network-transactions --timeout=300s; then
+                  kubectl get pods -o wide; kubectl get events --sort-by=.lastTimestamp | tail -15; exit 1
+                fi
+                kubectl get pods -o wide
+                kubectl rollout history deployment/network-transactions | tail -4
+
+          # ---- 4. Smoke-test through the Kubernetes Service (NodePort 30080 on the nodes) ----
+          - name: smoke-test
+            type: run
+            spec:
+              container:
+                image: alpine/kubectl:1.36.1
+                network: kind
+              script: |-
+                ok=""
+                for i in $(seq 1 30); do
+                  if wget -qO /tmp/summary.json "$SMOKE_URL/api/stats/summary" 2>/dev/null; then ok=1; break; fi
+                  sleep 2
+                done
+                [ -n "$ok" ] || { echo "API not reachable at $SMOKE_URL"; exit 1; }
+                echo "API: $(cat /tmp/summary.json)"
+                wget -qO- "$SMOKE_URL/" | grep -q '<app-root' || { echo "UI not served"; exit 1; }
+                wget -qO- "$SMOKE_URL/clients" | grep -q '<app-root' || { echo "Deep link not served"; exit 1; }
+                echo "UI and API OK on Kubernetes"
+
+          # ---- 5. Record the promotion in JFrog: tag the deployed digest "k8s-local" ----
+          - name: mark-promoted
+            type: run
+            spec:
+              container: docker:cli
+              mount:
+                - name: dockersock
+                  path: /var/run/docker.sock
+              envs:
+                JFROG_USER: ${{ secrets.get("jfrog_user") }}
+                JFROG_TOKEN: ${{ secrets.get("jfrog_token") }}
+              script: |-
+                IMAGE_REF="$(cat .promote-image)"
+                docker run --rm -e JFROG_USER -e JFROG_TOKEN -e REF="$IMAGE_REF" \
+                  --entrypoint sh gcr.io/go-containerregistry/crane:debug -c '
+                    set -e
+                    echo "$JFROG_TOKEN" | crane auth login "${REF%%/*}" -u "$JFROG_USER" --password-stdin >/dev/null 2>&1
+                    crane tag --insecure "$REF" k8s-local
+                    echo "Tags now: $(crane ls --insecure "${REF%@*}" | tr "\n" " ")"'
+                echo "Promoted $(cat .promote-release) to Kubernetes (JFrog tag k8s-local)"
+
+          # ---- On failure: roll the Deployment back to its previous revision ----
+          - name: rollback
+            type: run
+            when: failure()
+            spec:
+              container:
+                image: alpine/kubectl:1.36.1
+                network: kind
+              envs:
+                KUBE_TOKEN: ${{ secrets.get("kube_token") }}
+                KUBE_CA: ${{ secrets.get("kube_ca") }}
+              script: |-
+                umask 077
+                printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: local\n  cluster:\n    server: %s\n    certificate-authority-data: %s\nusers:\n- name: harness-deployer\n  user:\n    token: %s\ncontexts:\n- name: deploy\n  context:\n    cluster: local\n    user: harness-deployer\n    namespace: %s\ncurrent-context: deploy\n' \
+                  "$K8S_API" "$KUBE_CA" "$KUBE_TOKEN" "$K8S_NAMESPACE" > /tmp/kubeconfig
+                export KUBECONFIG=/tmp/kubeconfig
+                REVS=$(kubectl rollout history deployment/network-transactions 2>/dev/null | grep -cE '^[0-9]+' || true)
+                if [ "${REVS:-0}" -gt 1 ]; then
+                  kubectl rollout undo deployment/network-transactions
+                  kubectl rollout status deployment/network-transactions --timeout=300s || true
+                  echo "Rolled back to the previous revision"
+                else
+                  echo "No previous revision to roll back to"
+                fi
+                kubectl get pods -o wide || true
