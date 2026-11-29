@@ -1,0 +1,8 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+
+# Claude Code personal settings (launch.json is shared)
+.claude/settings.local.json
