@@ -22,6 +22,9 @@ services:
       - prometheus-data:/prometheus
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - kind   # Docker Desktop Kubernetes nodes, to scrape the app's NodePort (see prometheus.yml)
     restart: unless-stopped
 
   grafana:
@@ -37,9 +40,12 @@ services:
       - "3001:3000"
     volumes:
       - grafana-data:/var/lib/grafana
+      - ./grafana/dashboards:/var/lib/grafana-dashboards:ro
     configs:
       - source: grafana-datasources
         target: /etc/grafana/provisioning/datasources/prometheus.yml
+      - source: grafana-dashboard-provider
+        target: /etc/grafana/provisioning/dashboards/network-transactions.yml
     restart: unless-stopped
 
 configs:
@@ -55,6 +61,24 @@ configs:
           url: http://prometheus:9090
           isDefault: true
           editable: false
+  # Loads every dashboard JSON in grafana/dashboards (folder "Network Transactions"); rechecked every 30 s
+  grafana-dashboard-provider:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: network-transactions
+          folder: Network Transactions
+          type: file
+          allowUiUpdates: true
+          updateIntervalSeconds: 30
+          options:
+            path: /var/lib/grafana-dashboards
+
+networks:
+  # Created by Docker Desktop when Kubernetes (kind mode) is enabled. If Kubernetes is off, remove "kind"
+  # from the prometheus service's networks (and the k8s target in prometheus.yml).
+  kind:
+    external: true
 
 volumes:
   prometheus-data:

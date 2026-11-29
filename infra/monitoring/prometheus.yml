@@ -21,11 +21,19 @@ scrape_configs:
   # Uncomment once the target exposes Prometheus metrics:
   #
 #
-  # network-transactions backend (Spring Boot Actuator + Micrometer): the dev server on port 8080
+  # network-transactions backend (Spring Boot Actuator + Micrometer), one job, two instances told apart by "env":
+  #   dev - `mvn spring-boot:run` on your machine (port 8080)
+  #   k8s - the pod in Docker Desktop Kubernetes, through its Service's NodePort 30080. Prometheus reaches the
+  #         cluster nodes because docker-compose.yml attaches it to the "kind" Docker network.
   - job_name: network-transactions
     metrics_path: /actuator/prometheus
     static_configs:
       - targets: ["host.docker.internal:8080"]
+        labels:
+          env: dev
+      - targets: ["desktop-control-plane:30080"]
+        labels:
+          env: k8s
   #
   # - job_name: docker-engine             # Docker Desktop: Settings > Docker Engine > "metrics-addr": "127.0.0.1:9323"
   #   static_configs:

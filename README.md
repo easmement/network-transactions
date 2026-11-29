@@ -362,6 +362,8 @@ kubectl --context docker-desktop -n network-transactions logs deployment/network
 | mark-promoted | 1 s | JFrog tags now `ci-20261129-161955`, `ci-20261129-171831`, `k8s-local`, `latest` |
 | rollback | skipped | nothing failed |
 
+**Latest promotion:** after Spring Boot Actuator was added, `build-scan-package` run #6 published `ci-20261129-182004`, and `promote-to-k8s` run #3 deployed it as **revision 2** ("promote ci-20261129-182004 via Harness"). That rollout replaced the pod. The new pod serves `/actuator/prometheus`, and Prometheus scrapes it as `env="k8s"`; see [Monitoring](#monitoring-with-prometheus-and-grafana).
+
 ## Monitoring with Prometheus and Grafana
 
 ### What they do
@@ -385,20 +387,52 @@ flowchart LR
     end
     prom -- "scrape /metrics every 15 s" --> prom
     prom -- "scrape grafana:3000/metrics" --> graf
-    graf -- "PromQL queries<br/>(data source, auto-provisioned)" --> prom
+    prom -- "env=dev: host.docker.internal:8080<br/>/actuator/prometheus" --> dev[network-transactions<br/>dev server<br/>mvn spring-boot:run]
+    prom -- "env=k8s: desktop-control-plane:30080<br/>/actuator/prometheus<br/>(via the 'kind' network)" --> k8s[network-transactions<br/>Kubernetes pod]
+    graf -- "PromQL queries<br/>(data source + dashboard,<br/>auto-provisioned)" --> prom
     you([You, in the browser]) --> graf
     you --> prom
-    prom -. "add later: host.docker.internal:8080<br/>/actuator/prometheus" .-> app[network-transactions<br/>Spring Boot]
 ```
+
+### How the app exposes metrics
+
+The backend uses **Spring Boot Actuator** with the **Micrometer Prometheus registry** (`spring-boot-starter-actuator` and `micrometer-registry-prometheus` in `backend-springboot/pom.xml`). Micrometer records metrics inside the app, and Actuator publishes them in Prometheus' text format. Settings in `application.properties`:
+
+| Setting | Effect |
+|---|---|
+| `management.endpoints.web.exposure.include=health,info,prometheus` | Only `/actuator/health`, `/actuator/info` and `/actuator/prometheus` are reachable over HTTP. Sensitive endpoints such as `/actuator/env`, `/actuator/beans` and `/actuator/heapdump` return 404 |
+| `management.endpoint.health.probes.enabled=true` | Adds `/actuator/health/liveness` and `/actuator/health/readiness`, Kubernetes-style health groups |
+| `management.metrics.tags.application=${spring.application.name}` | Every metric carries `application="network-transactions-backend"` |
+| `management.metrics.distribution.percentiles-histogram.http.server.requests=true` | Request latency is recorded as a histogram (`http_server_requests_seconds_bucket`), so Prometheus can compute percentiles per endpoint |
+
+What you get, among about 300–500 metric lines: HTTP requests by method, URI and status (`http_server_requests_seconds_*`), JVM memory, garbage collection and threads (`jvm_*`), CPU and uptime (`process_*`), and the database connection pool (`hikaricp_connections_*`). `ActuatorEndpointsTest` checks all of this, including that the sensitive endpoints stay hidden.
 
 ### The local stack
 
-[`infra/monitoring/`](infra/monitoring) holds two files:
+[`infra/monitoring/`](infra/monitoring) holds:
 
 | File | What it sets up |
 |---|---|
-| [`docker-compose.yml`](infra/monitoring/docker-compose.yml) | `prom/prometheus` on **9090**, with a persistent `prometheus-data` volume, 15-day retention, and live config reload. `grafana/grafana` on **3001**, because 3000 is Harness, with a persistent `grafana-data` volume and sign-up disabled. Grafana's **Prometheus data source is provisioned automatically** (inline `configs` block), so dashboards can query Prometheus straight away |
-| [`prometheus.yml`](infra/monitoring/prometheus.yml) | What to scrape: Prometheus itself and Grafana (`grafana:3000`, by its Compose service name). Commented examples show the network-transactions backend and Docker Engine metrics, reached through `host.docker.internal` |
+| [`docker-compose.yml`](infra/monitoring/docker-compose.yml) | `prom/prometheus` on **9090**, with a persistent `prometheus-data` volume, 15-day retention and live config reload. It's attached to the Docker Desktop Kubernetes `kind` network so it can reach the cluster nodes. `grafana/grafana` on **3001**, because 3000 is Harness, with a persistent `grafana-data` volume and sign-up disabled. Grafana's **Prometheus data source** and **dashboard provider** are provisioned automatically (inline `configs` blocks) |
+| [`prometheus.yml`](infra/monitoring/prometheus.yml) | What to scrape: Prometheus itself, Grafana (`grafana:3000`), and the **network-transactions** backend at `/actuator/prometheus` in two places, told apart by an `env` label: `dev` (`host.docker.internal:8080`, the `mvn spring-boot:run` server) and `k8s` (`desktop-control-plane:30080`, the Kubernetes Service's NodePort). The Kubernetes target needs no port-forward |
+| [`grafana/dashboards/network-transactions.json`](infra/monitoring/grafana/dashboards/network-transactions.json) | The **Network Transactions - Backend** dashboard, loaded into the *Network Transactions* folder |
+
+The dashboard has an **Environment** selector (`dev`, `k8s` or both) and these panels:
+
+| Panel | PromQL (simplified) |
+|---|---|
+| Up, Uptime | `up{job="network-transactions"}`, `process_uptime_seconds` |
+| Requests / s (API) | `sum by (env) (rate(http_server_requests_seconds_count{uri=~"/api/.*"}[...]))` |
+| 5xx error ratio | 5xx request rate ÷ all request rate (404s and other 4xx are not errors here) |
+| Request rate by endpoint | `sum by (env, method, uri) (rate(http_server_requests_seconds_count[...]))` |
+| Latency p95 by endpoint | `histogram_quantile(0.95, sum by (le, env, uri) (rate(http_server_requests_seconds_bucket[...])))` |
+| JVM heap used / committed | `jvm_memory_used_bytes{area="heap"}`, `jvm_memory_committed_bytes{area="heap"}` |
+| Process CPU | `process_cpu_usage` |
+| Database connection pool | `hikaricp_connections_active`, `_pending`, `_max` |
+
+Every panel query was checked against Prometheus with traffic on both instances. Each returned data for `dev` and `k8s`: about 4 requests per second each, a 0% 5xx ratio, p95 latencies of 5–17 ms, 50–70 MB of heap used, and 1 of 1 pool connections.
+
+If Docker Desktop Kubernetes is turned off, the `kind` network doesn't exist and `docker compose up` fails. Remove `kind` from the prometheus service's `networks` and the `k8s` target from `prometheus.yml`.
 
 Start, check and stop:
 
@@ -417,10 +451,13 @@ docker compose -f infra/monitoring/docker-compose.yml down
 `down` keeps the data volumes; add `-v` to delete them too.
 
 **First steps:**
-1. Open http://localhost:9090/targets. Both targets, `prometheus` and `grafana`, should be **UP**.
-2. In Prometheus' **Query** page, run `up` (one result per target, value 1) or `prometheus_tsdb_head_series` (how many time series it stores).
-3. Open http://localhost:3001 and sign in as `admin` / `admin`. Grafana immediately asks you to choose a new password.
-4. In **Connections → Data sources** you'll find **Prometheus**, already set up. Use **Explore** to run the same queries as graphs, or **Dashboards → New → Import** to add a community dashboard by its ID (for example *1860 Node Exporter Full* once you add node metrics).
+1. Start what you want to monitor: the dev backend (`cd backend-springboot; mvn spring-boot:run`) and/or the Kubernetes deployment (the `promote-to-k8s` pipeline).
+2. Open http://localhost:9090/targets. `prometheus`, `grafana` and `network-transactions` (`env` `dev` and `k8s`) should be **UP**. A target for something that isn't running shows **DOWN**.
+3. In Prometheus' **Query** page, run `up`, or `sum by (env) (rate(http_server_requests_seconds_count[1m]))` for requests per second.
+4. Open http://localhost:3001 and sign in as `admin` / `admin`. Grafana immediately asks you to choose a new password.
+5. Open **Dashboards → Network Transactions → Network Transactions - Backend**. Use the app for a minute to see traffic appear. **Explore** runs your own PromQL queries as graphs.
+
+You can also read the raw metrics directly: http://localhost:8080/actuator/prometheus (dev server), or http://localhost:8090/actuator/prometheus while the Kubernetes port-forward is running.
 
 **Changing what's scraped:** edit `prometheus.yml`, then reload it without a restart:
 
@@ -428,7 +465,7 @@ docker compose -f infra/monitoring/docker-compose.yml down
 curl.exe -X POST http://localhost:9090/-/reload
 ```
 
-**Next step for this app:** the backend doesn't serve Prometheus metrics yet. Adding Spring Boot Actuator plus `micrometer-registry-prometheus` to `backend-springboot/pom.xml` and exposing `/actuator/prometheus` would give request rates, latencies, JVM memory and database pool metrics. Then uncomment the `network-transactions` job in `prometheus.yml`.
+Grafana reloads the dashboard file every 30 s. You can also edit the dashboard in the UI (`allowUiUpdates`), but to keep a change, export the JSON into `grafana/dashboards/`.
 
 ## Frontend tests (Vitest)
 
@@ -512,7 +549,7 @@ Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run th
 
 ### Backend test suite
 
-55 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,905 instructions, 0 of 56 branches and 0 of 261 lines missed.
+62 JUnit 5 tests give **100% line, branch and instruction coverage** of the backend: 0 of 1,905 instructions, 0 of 56 branches and 0 of 261 lines missed.
 
 | Test class | Kind | What it covers |
 |---|---|---|
@@ -520,6 +557,7 @@ Then open `backend-springboot/target/site/index.html`. `mvn site` doesn't run th
 | `NetworkTransactionControllerTest` | MockMvc + SQLite | `/api/transactions`: paging, sorting (including by the joined client hostname), every filter, create with and without a timestamp, update, delete, 404 / 400 responses |
 | `StatsControllerTest` | MockMvc + SQLite | requests per hour (default, per client, range clamping), summary, CORS preflight allowed from `localhost:4200` and refused from other origins |
 | `SpaControllerTest` | MockMvc | Angular deep links (`/transactions`, `/clients`) forward to `index.html` in the Docker image |
+| `ActuatorEndpointsTest` | MockMvc | `/actuator/health` and its liveness/readiness groups are UP; `/actuator/prometheus` serves JVM, HTTP (with histograms), HikariCP and `application`-labelled metrics; `env`, `beans`, `heapdump` and `loggers` are not exposed |
 | `NetworkTransactionsApplicationTests` | Spring context | seeded data, hourly buckets, starting the app through `main()` |
 | `SampleDataSeederTest` | Unit (Mockito, fixed `Clock`) | skips seeding when data exists; generated clients and transactions; every protocol and status; the incident spike; weekday, night and weekend traffic weights |
 | `HostnameRegexTest` | Unit | valid and invalid hostnames, and a 10,000-character input |

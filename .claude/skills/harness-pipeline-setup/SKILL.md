@@ -1,6 +1,6 @@
 ---
 name: harness-pipeline-setup
-description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image, smoke-tests it, optionally publishes it to a local JFrog Container Registry, and optionally promotes it to the Docker Desktop Kubernetes cluster with a second pipeline; then push the code, run the pipelines and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, publishing images to JFrog / Artifactory / JCR, deploying or promoting to (local) Kubernetes, or to (re)run a Harness pipeline.
+description: Set up a CI/CD pipeline on a local Harness Open Source server (the harness/harness Docker image, formerly Gitness) that tests the code, runs SonarQube code quality scans and a NIST NVD vulnerability scan of open-source dependencies (OWASP Dependency-Check), builds a runnable Docker image, smoke-tests it, optionally publishes it to a local JFrog Container Registry, optionally promotes it to the Docker Desktop Kubernetes cluster with a second pipeline, and optionally monitors it with Prometheus + Grafana (Spring Boot Actuator metrics); then push the code, run the pipelines and report the results. Use when the user asks for a Harness pipeline, CI/CD on Harness / Gitness, pipeline security scans, NIST / NVD / CVE dependency scanning, publishing images to JFrog / Artifactory / JCR, deploying or promoting to (local) Kubernetes, Prometheus / Grafana / Actuator monitoring of the deployed app, or to (re)run a Harness pipeline.
 ---
 
 # Harness Open Source CI/CD pipeline with SonarQube + NIST NVD scans
@@ -148,6 +148,34 @@ promotion as **separate pipelines**: promotion deploys an image that was already
    filesystem with an `emptyDir` at `/tmp`, `drop: [ALL]`, startup, readiness and liveness probes, and
    `imagePullSecrets`. Validate with `kubectl apply --dry-run=server` before the first run. Users open the app with
    `kubectl port-forward svc/<name> <port>:80`.
+
+### Optional: monitor the deployed app with Prometheus + Grafana
+
+Reference: `infra/monitoring/` (`docker-compose.yml`, `prometheus.yml`, `grafana/dashboards/*.json`), README "Monitoring".
+1. **Make the app expose metrics** (Spring Boot): add `spring-boot-starter-actuator` and
+   `io.micrometer:micrometer-registry-prometheus` (versions are managed by Boot). In `application.properties`, set
+   `management.endpoints.web.exposure.include=health,info,prometheus`. Never expose `*`: `env`, `heapdump` and `beans` leak secrets.
+   Also set `management.endpoint.health.probes.enabled=true`, `management.metrics.tags.application=${spring.application.name}`,
+   and `management.metrics.distribution.percentiles-histogram.http.server.requests=true` (for p95 latency).
+   Add a MockMvc test for `/actuator/prometheus`, plus 404s for the sensitive endpoints. Spring Boot disables metric
+   exporters in tests, so set `management.prometheus.metrics.export.enabled=true` in the shared `@SpringBootTest`
+   properties.
+2. **Stack:** run `prom/prometheus` and `grafana/grafana` in one Compose project. Check free ports first (Harness
+   uses 3000, so Grafana goes on 3001). Provision the Grafana data source (with a fixed `uid`) and a dashboard provider
+   with inline Compose `configs:` blocks, and mount the dashboard JSON folder read-only. Validate with
+   `docker compose config -q` and `promtool check config` (`--entrypoint promtool` on the Prometheus image).
+3. **Targets:** scrape the dev server at `host.docker.internal:<port>`. For a Docker Desktop **kind** cluster,
+   attach Prometheus to the external `kind` network and scrape the Service's NodePort on
+   `desktop-control-plane:<nodePort>`, so no port-forward is needed. Tell the instances apart with an `env` label
+   per target. If Kubernetes is off, the `kind` network is missing and `compose up` fails, so document that.
+   After editing, reload with `POST /-/reload` (needs `--web.enable-lifecycle`).
+4. **Check like a user would:** send traffic, wait for every target in `/api/v1/targets` to be `up`, then run **every
+   dashboard panel query** through `/api/v1/query`, replacing `$env` with `.*` and `$__rate_interval` with `1m`.
+   Each should return series. Watch for misleading queries: summing `jvm_memory_max_bytes` across heap pools
+   over-counts, so use `jvm_memory_committed_bytes`. A series without the new labels after a config change is
+   a stale leftover, gone within 5 minutes. Check `docker logs grafana` for
+   "finished to provision dashboards". Grafana's API needs the user's login, so don't use the admin password yourself.
+5. A rollout replaces the pod and breaks any running `kubectl port-forward`, so restart it after promotions.
 
 ## 4. Configure Harness and run
 

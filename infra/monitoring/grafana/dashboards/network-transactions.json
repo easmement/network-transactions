@@ -1,0 +1,147 @@
+{
+  "uid": "network-transactions",
+  "title": "Network Transactions - Backend",
+  "description": "Spring Boot Actuator / Micrometer metrics of the network-transactions backend (dev server and Kubernetes pod).",
+  "tags": ["network-transactions", "spring-boot", "micrometer"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "label": "Environment",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "query": "label_values(up{job=\"network-transactions\"}, env)", "refId": "env" },
+        "definition": "label_values(up{job=\"network-transactions\"}, env)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Up",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "up{job=\"network-transactions\", env=~\"$env\"}", "legendFormat": "{{env}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        }
+      },
+      "options": { "colorMode": "background", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Uptime",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "process_uptime_seconds{application=\"network-transactions-backend\", env=~\"$env\"}", "legendFormat": "{{env}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Requests / s (API)",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (env) (rate(http_server_requests_seconds_count{application=\"network-transactions-backend\", env=~\"$env\", uri=~\"/api/.*\"}[$__rate_interval]))", "legendFormat": "{{env}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "decimals": 2 } },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "5xx error ratio",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "(sum by (env) (rate(http_server_requests_seconds_count{application=\"network-transactions-backend\", env=~\"$env\", status=~\"5..\"}[$__rate_interval])) or sum by (env) (up{job=\"network-transactions\", env=~\"$env\"}) * 0) / clamp_min(sum by (env) (rate(http_server_requests_seconds_count{application=\"network-transactions-backend\", env=~\"$env\"}[$__rate_interval])), 1e-9)", "legendFormat": "{{env}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 0.01 }, { "color": "red", "value": 0.05 } ] }
+        }
+      },
+      "options": { "colorMode": "value", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Request rate by endpoint",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (env, method, uri) (rate(http_server_requests_seconds_count{application=\"network-transactions-backend\", env=~\"$env\", uri!~\"/actuator.*\"}[$__rate_interval]))", "legendFormat": "{{env}} {{method}} {{uri}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Latency p95 by endpoint",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, env, uri) (rate(http_server_requests_seconds_bucket{application=\"network-transactions-backend\", env=~\"$env\", uri!~\"/actuator.*\"}[$__rate_interval])))", "legendFormat": "{{env}} {{uri}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "JVM heap used",
+      "gridPos": { "x": 0, "y": 12, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (env) (jvm_memory_used_bytes{application=\"network-transactions-backend\", env=~\"$env\", area=\"heap\"})", "legendFormat": "{{env}} used" },
+        { "refId": "B", "expr": "sum by (env) (jvm_memory_committed_bytes{application=\"network-transactions-backend\", env=~\"$env\", area=\"heap\"})", "legendFormat": "{{env}} committed" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Process CPU",
+      "gridPos": { "x": 8, "y": 12, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "process_cpu_usage{application=\"network-transactions-backend\", env=~\"$env\"}", "legendFormat": "{{env}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0 } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Database connection pool (HikariCP, SQLite)",
+      "gridPos": { "x": 16, "y": 12, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (env) (hikaricp_connections_active{application=\"network-transactions-backend\", env=~\"$env\"})", "legendFormat": "{{env}} active" },
+        { "refId": "B", "expr": "sum by (env) (hikaricp_connections_pending{application=\"network-transactions-backend\", env=~\"$env\"})", "legendFormat": "{{env}} waiting" },
+        { "refId": "C", "expr": "sum by (env) (hikaricp_connections_max{application=\"network-transactions-backend\", env=~\"$env\"})", "legendFormat": "{{env}} max" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "decimals": 0 } }
+    }
+  ]
+}
