@@ -2,11 +2,13 @@
 // Summarize a SonarQube analysis as Markdown.
 //
 //   SONAR_TOKEN=... node sonar-summary.mjs --report-task target/sonar/report-task.txt [--readme ../README.md]
+//   SONAR_TOKEN=... node sonar-summary.mjs --report-task .scannerwork/report-task.txt --readme ../README.md --marker sonar-frontend
 //   SONAR_TOKEN=... node sonar-summary.mjs --project my-key [--host http://localhost:9000]
 //
 // Waits for the Compute Engine task (if --report-task is given), then fetches the quality gate,
 // measures and top open issues. Prints Markdown to stdout, or with --readme replaces the block
-// between <!-- sonar:start --> and <!-- sonar:end -->. Exit code 2 = quality gate failed.
+// between <!-- <marker>:start --> and <!-- <marker>:end --> (marker defaults to "sonar"; use one
+// marker per project when a README holds several). Exit code 2 = quality gate failed.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -128,7 +130,7 @@ if (issues.issues.length) {
     const impact = i.impacts?.[0];
     const sev = impact?.severity ?? i.severity ?? '';
     const type = impact?.softwareQuality ?? i.type ?? '';
-    const file = i.component.split(':').slice(1).join(':');
+    const file = i.component.split(':').slice(1).join(':').replace(/\\/g, '/');
     const loc = `\`${file}${i.line ? ':' + i.line : ''}\``;
     lines.push(`| ${sev} | ${type} | ${loc} | ${i.message.replace(/\|/g, '\\|')} |`);
   }
@@ -138,8 +140,9 @@ if (issues.issues.length) {
 const markdown = lines.join('\n');
 
 if (args.readme) {
-  const start = '<!-- sonar:start -->';
-  const end = '<!-- sonar:end -->';
+  const marker = typeof args.marker === 'string' ? args.marker : 'sonar';
+  const start = `<!-- ${marker}:start -->`;
+  const end = `<!-- ${marker}:end -->`;
   const readme = readFileSync(args.readme, 'utf8');
   const a = readme.indexOf(start);
   const b = readme.indexOf(end);

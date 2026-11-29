@@ -68,7 +68,12 @@ The first run of the new tests had **7 failures out of 52**. Two of them exposed
 
 ## Code quality (SonarQube)
 
-The backend is analyzed by a local [SonarQube](https://www.sonarsource.com/products/sonarqube/) server running in Docker at http://localhost:9000. The scanner settings, including the JaCoCo coverage report path, are in `backend-springboot/pom.xml`.
+Both apps are analyzed by a local [SonarQube](https://www.sonarsource.com/products/sonarqube/) server running in Docker at http://localhost:9000, each as its own SonarQube project:
+
+| App | SonarQube project key | Scanner | Settings | Coverage from |
+|---|---|---|---|---|
+| Backend | `network-transactions-backend` | `sonar-maven-plugin` | `backend-springboot/pom.xml` | JaCoCo XML |
+| Frontend | `network-transactions-frontend` | SonarScanner CLI (`@sonar/scan` npm package) | `frontend-angular/sonar-project.properties` | Vitest + V8 `lcov.info` |
 
 To run a scan:
 
@@ -80,18 +85,27 @@ To run a scan:
    ```powershell
    [Environment]::SetEnvironmentVariable('SONAR_TOKEN', '<your token>', 'User')
    ```
-3. Analyze (open a new terminal so it picks up the variable):
+3. Analyze (open a new terminal so it picks up the variable). Both commands run the tests first, so coverage is fresh:
    ```powershell
    cd backend-springboot; mvn verify sonar:sonar
    ```
+   ```powershell
+   cd frontend-angular; npm run sonar
+   ```
+   The first frontend scan downloads the scanner engine from the SonarQube server, so it takes a little longer.
 4. Refresh the results below:
    ```powershell
    node .claude/skills/sonarqube-scan/scripts/sonar-summary.mjs --report-task backend-springboot/target/sonar/report-task.txt --readme README.md
    ```
+   ```powershell
+   node .claude/skills/sonarqube-scan/scripts/sonar-summary.mjs --report-task frontend-angular/.scannerwork/report-task.txt --readme README.md --marker sonar-frontend
+   ```
 
-In Claude Code, the project skill `/sonarqube-scan` runs all of these steps.
+In Claude Code, the project skill `/sonarqube-scan` runs all of these steps for either app.
 
-### Latest results
+Frontend coverage on its own (no SonarQube needed): `cd frontend-angular; npm run test:coverage`. It prints a summary and writes an HTML report to `frontend-angular/coverage/network-dashboard/index.html`. Every file under `src/app` is counted, including files no test imports.
+
+### Latest results: backend
 
 <!-- sonar:start -->
 **Quality gate: Passed** (analyzed 2026-11-29; [dashboard](http://localhost:9000/dashboard?id=network-transactions-backend), which needs the local SonarQube server)
@@ -108,6 +122,38 @@ In Claude Code, the project skill `/sonarqube-scan` runs all of these steps.
 
 No open issues.
 <!-- sonar:end -->
+
+### Latest results: frontend
+
+<!-- sonar-frontend:start -->
+**Quality gate: Passed** (analyzed 2026-11-29; [dashboard](http://localhost:9000/dashboard?id=network-transactions-frontend), which needs the local SonarQube server)
+
+| Area | Result | Rating |
+|---|---|---|
+| Reliability | 0 bugs | A |
+| Security | 0 vulnerabilities | A |
+| Security review | 0 hotspots | A |
+| Maintainability | 4 code smells, 40 min debt | A |
+| Coverage | 10.9% (lines 7.5%, branches 21.1%) | |
+| Duplications | 0.0% | |
+| Size | 1,063 lines of code, cognitive complexity 26 | |
+
+Top open issues (4 total):
+
+| Severity | Type | Location | Issue |
+|---|---|---|---|
+| MEDIUM | MAINTAINABILITY | `src/app/transactions/transactions-page.ts:230` | Extract this nested ternary operation into an independent statement. |
+| LOW | MAINTAINABILITY | `src/app/app.config.ts:11` | The signature '(): HttpFeature<HttpFeatureKind.Fetch>' of 'withFetch' is deprecated. |
+| LOW | MAINTAINABILITY | `src/app/app.config.ts:1` | 'withFetch' is deprecated. |
+| LOW | MAINTAINABILITY | `src/app/dashboard/dashboard-page.ts:126` | Prefer using an optional chain expression instead, as it's more concise and easier to read. |
+<!-- sonar-frontend:end -->
+
+The first frontend scan (2026-11-29) is a baseline; nothing has been fixed yet. It passed the quality gate with no bugs or vulnerabilities and 4 minor code smells. Coverage is low because the frontend has only 2 unit tests so far. Next steps:
+- **Tests:** add component and service tests (for example, `ApiService` with `HttpTestingController`, and the dashboard, transactions and clients pages) to raise coverage.
+- **Code smells:**
+  - `withFetch()` in `app.config.ts` is deprecated in Angular 22, where fetch is the default, so the call can be removed.
+  - Simplify one nested ternary in `transactions-page.ts`.
+  - Use an optional chain in `dashboard-page.ts`.
 
 ### Code quality issue resolution
 
